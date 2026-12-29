@@ -205,7 +205,8 @@ def test_failure_message_exit_21_without_a_holder_prints_manual_steps(tmp_path):
     message = proc._failure_message(["chrome"])
     assert "no holder was identified" in message
     assert "3 chrome.exe" in message
-    assert "lsof -i :18610" in message  # POSIX steps on this platform
+    command = "netstat -ano | findstr :18610" if os.name == "nt" else "lsof -i :18610"
+    assert command in message
     assert "browser-profile" in message
 
 
@@ -268,7 +269,7 @@ def test_no_sandbox_env_accepts_affirmative_values(monkeypatch, tmp_path):
 
 
 def test_no_sandbox_still_automatic_for_root(monkeypatch, tmp_path):
-    monkeypatch.setattr(os, "geteuid", lambda: 0)
+    monkeypatch.setattr(os, "geteuid", lambda: 0, raising=False)
     monkeypatch.delenv("MUSE2API_CHROMIUM_NO_SANDBOX", raising=False)
     proc = ChromiumProcess("chromium", 19210, tmp_path / "browser-profile")
     assert "--no-sandbox" in proc._chrome_args()

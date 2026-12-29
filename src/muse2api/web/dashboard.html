@@ -425,9 +425,11 @@ dl.kv dd { margin: 0; overflow-wrap: anywhere; font-family: var(--mono); font-si
           <div class="tools">
             <button class="btn" id="acc-refresh" type="button"><svg class="i"><use href="#i-refresh"/></svg>Refresh</button>
             <button class="btn" id="acc-ext-dl" type="button" title="Download the Chrome extension to import muse.ai cookies"><svg class="i" viewBox="0 0 24 24"><path d="M12 15l-4-4h3V4h2v7h3l-4 4z"/><path d="M5 18h14v2H5z"/></svg>Download extension</button>
+            <button class="btn primary" id="acc-login" type="button">Sign in with Muse</button>
             <button class="btn" id="acc-bulk-toggle" type="button" title="Import many cookies at once">Bulk import</button>
           </div>
         </div>
+        <p id="login-progress" role="status" hidden>Finish signing in within 5 minutes. Close the temporary browser window to cancel.</p>
         <div class="summary" id="acc-summary"></div>
         <div class="cards" id="accounts"></div>
         <div class="bulk-import panel pad" id="bulk-import" hidden>
@@ -937,6 +939,31 @@ dl.kv dd { margin: 0; overflow-wrap: anywhere; font-family: var(--mono); font-si
     $("#bulk-import").hidden = !show;
     if (show) { $("#bulk-cookies").value = ""; $("#bulk-result").hidden = true; $("#bulk-cookies").focus(); }
   }
+  $("#acc-login").addEventListener("click", () => guarded(async () => {
+    const button = $("#acc-login");
+    const label = await modal({
+      title: "Sign in with Muse",
+      body: '<p>A temporary browser window will open on this computer. Once you sign in, the gateway saves your Muse session locally and closes the window. Your usual browser profile stays separate.</p>' +
+        '<label class="f">Account label<input id="login-label" maxlength="80" autocomplete="off" placeholder="e.g. Studio 1"></label>',
+      actions: [
+        {label: "Cancel", value: null},
+        {label: "Open Muse", primary: true, cls: "primary",
+          collect: () => $("#login-label").value.trim(), check: v => !v && "Enter an account label."}
+      ]
+    });
+    if (!label) return;
+    button.disabled = true;
+    $("#login-progress").hidden = false;
+    try {
+      await api("/admin/login-browser", {method: "POST", body: {label}});
+      await loadAccountsPage();
+      toast("Muse account added.");
+    } finally {
+      button.disabled = false;
+      $("#login-progress").hidden = true;
+    }
+  }));
+
   $("#acc-bulk-toggle").addEventListener("click", () => showBulkImport($("#bulk-import").hidden));
 
   $("#bulk-cancel-btn").addEventListener("click", () => showBulkImport(false));

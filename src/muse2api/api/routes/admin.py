@@ -6,13 +6,14 @@ extension for one-click cookie import (served by ``GET /admin/extension.zip``).
 
 from __future__ import annotations
 
+import asyncio
 import io
 import time
 import zipfile
 from pathlib import Path
 from typing import Annotated, Any, Literal, cast
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
@@ -21,6 +22,7 @@ from ...accounts.keepalive import renew_account
 from ...accounts.model import Account, AccountStatus
 from ...auth.keys import ApiKey
 from ...errors import InvalidRequest, Muse2APIError, NotFound
+from ...services.browser_login import browser_login
 from ...services.container import Services
 from ...services.request_log import RequestQuery
 from ...upstream.muse import missing_session_cookies
@@ -127,6 +129,35 @@ async def create_account(body: AccountCreate, svc: Annotated[Services, Depends(g
     acc = _build_account(body)
     await svc.pool.upsert(acc)
     return {"account": acc.public(), "missing_cookies": missing_session_cookies(acc.cookies)}
+
+
+class BrowserLoginRequest(BaseModel):
+    label: str = Field(max_length=80)
+
+
+@router.post("/login-browser")
+async def login_browser(body: BrowserLoginRequest, request: Request,
+                        svc: Annotated[Services, Depends(get_services)]) -> dict[str, str]:
+    """Only an administrator on the gateway machine can open a local window."""
+    if not request.client or request.client.host not in {"127.0.0.1", "::1"}:
+        raise InvalidRequest("Open the dashboard on the gateway machine.")
+    label = body.label.strip()
+    if not label:
+        raise InvalidRequest("Enter an account label.")
+    if getattr(request.app.state, "login_busy", False):
+        raise InvalidRequest("Another sign-in window is already open.")
+    request.app.state.login_busy = True
+    try:
+        try:
+            account = await asyncio.wait_for(
+                browser_login(svc.settings, label, request.is_disconnected), timeout=300,
+            )
+        except asyncio.TimeoutError as exc:
+            raise InvalidRequest("Sign-in timed out. Please try again.") from exc
+        await svc.pool.upsert(account)
+        return {"id": account.id, "label": account.label}
+    finally:
+        request.app.state.login_busy = False
 
 
 @router.post("/accounts/import")
