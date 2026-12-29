@@ -19,16 +19,16 @@ from ...core.tools import extract_tool_calls
 from ...drivers.base import ChatRequest, InputImage
 from ...errors import InvalidRequest, Muse2APIError
 from ...services.container import Services
-from ...services.events import current_job_id
-from ..deps import chat_gateway, conversation_key, get_services, require_api_key
+from ..deps import conversation_key, get_services, require_api_key
 from ..schemas import ChatCompletionRequest
 
 log = logging.getLogger(__name__)
 router = APIRouter(tags=["chat"], dependencies=[Depends(require_api_key)])
 
 
-def _approx_tokens(text: str) -> int:
-    return max(1, len(text) // 4)
+def _approx_tokens(text_or_chars: str | int) -> int:
+    n = text_or_chars if isinstance(text_or_chars, int) else len(text_or_chars)
+    return max(1, n // 4)
 
 
 def _sse(payload: dict[str, Any] | str) -> bytes:
@@ -36,22 +36,34 @@ def _sse(payload: dict[str, Any] | str) -> bytes:
     return f"data: {data}\n\n".encode()
 
 
+def _effective_tools(body: ChatCompletionRequest) -> list[dict[str, Any]] | None:
+    """Honor ``tool_choice="none"`` by suppressing tool schemas and extraction."""
+    if not body.tools or body.tool_choice == "none":
+        return None
+    return body.tools
+
+
 async def _build_chat_request(request: Request, body: ChatCompletionRequest,
-                              svc: Services, flat: FlatPrompt) -> tuple[ChatRequest, asyncio.Event]:
+                              svc: Services, flat: FlatPrompt,
+                              tools: list[dict[str, Any]] | None,
+                              ) -> tuple[ChatRequest, asyncio.Event]:
     """Assemble the upstream ChatRequest from the flattened message payload."""
     images = [InputImage(*(await load_image_ref(ref))) for ref in flat.images]
+    images.extend(
+        InputImage(data=att.text.encode("utf-8"), mime="text/plain", filename=att.filename)
+        for att in flat.attachments
+    )
     cancel = asyncio.Event()
-    first_token_timeout = svc.settings.first_token_timeout
-    if any(i.mime.startswith("video/") for i in images):
-        # muse.ai has to watch the clip before it can start answering.
-        first_token_timeout = max(first_token_timeout, 240.0)
     req = ChatRequest(
         prompt=flat.text,
         model=resolve_model(body.model, "chat").id,
         images=images,
         timeout=svc.settings.chat_timeout,
-        first_token_timeout=first_token_timeout,
-        conversation_hint=conversation_key(request, body.user),
+        first_token_timeout=svc.settings.first_token_timeout,
+        # Requests with tools or overflow attachments are never continued on an
+        # existing thread: a follow-up sends only the new user text, which would
+        # drop agent-step framing, tool outputs, or attached history context.
+        conversation_hint=None if (tools or flat.attachments) else conversation_key(request, body.user),
         turns=message_turns([m.model_dump() for m in body.messages]),
         cancel=cancel,
     )
@@ -59,7 +71,7 @@ async def _build_chat_request(request: Request, body: ChatCompletionRequest,
 
 
 def _completion_payload(ids: _CompletionIds, text: str,
-                        prompt_text: str) -> dict[str, Any]:
+                        prompt_text: str | int) -> dict[str, Any]:
     """Assemble the non-streaming chat completion response."""
     return {
         "id": ids.completion_id,
@@ -72,7 +84,7 @@ def _completion_payload(ids: _CompletionIds, text: str,
     }
 
 
-def _usage(prompt_text: str, completion_text: str) -> dict[str, Any]:
+def _usage(prompt_text: str | int, completion_text: str) -> dict[str, Any]:
     pt = _approx_tokens(prompt_text)
     ct = _approx_tokens(completion_text)
     return {"prompt_tokens": pt, "completion_tokens": ct, "total_tokens": pt + ct}
@@ -80,7 +92,7 @@ def _usage(prompt_text: str, completion_text: str) -> dict[str, Any]:
 
 def _tool_calls_payload(ids: _CompletionIds, text: str,
                         tool_calls: list[dict[str, Any]],
-                        prompt_text: str) -> dict[str, Any]:
+                        prompt_text: str | int) -> dict[str, Any]:
     """Assemble a non-streaming completion that ends in tool calls."""
     return {
         "id": ids.completion_id,
@@ -146,7 +158,7 @@ def _tool_calls_finish(completion_id: str, created: int, model_name: str) -> byt
 
 
 def _usage_chunk(completion_id: str, created: int, model_name: str,
-                 prompt_text: str, completion_text: str) -> bytes:
+                 prompt_text: str | int, completion_text: str) -> bytes:
     return _sse({
         "id": completion_id,
         "object": "chat.completion.chunk",
@@ -157,41 +169,32 @@ def _usage_chunk(completion_id: str, created: int, model_name: str,
     })
 
 
-async def _with_sse_keepalive(events: AsyncIterator[bytes], interval: float) -> AsyncIterator[bytes]:
-    """One producer owns upstream iteration and its context for the entire response."""
-    queue: asyncio.Queue[bytes | None] = asyncio.Queue(maxsize=1)
-
-    async def produce() -> None:
+async def _collect_first(stream: AsyncIterator[str], svc: Services) -> tuple[str, list[bytes]]:
+    """Pre-fetch the first delta; emit SSE heartbeats while waiting (C4)."""
+    interval = float(svc.settings.stream_heartbeat_interval)
+    if interval <= 0:
         try:
-            async for event in events:
-                await queue.put(event)
-        finally:
-            # The stream normally closes upstream itself. Also close when the
-            # response is cancelled while backpressured on queue.put().
-            await events.aclose()  # type: ignore[attr-defined]
-        await queue.put(None)
-
-    producer = asyncio.create_task(produce())
+            return await anext(stream), []
+        except StopAsyncIteration:
+            return "", []
+    pending = asyncio.ensure_future(anext(stream))
+    heartbeats: list[bytes] = []
     try:
         while True:
-            try:
-                event = await asyncio.wait_for(queue.get(), interval)
-            except TimeoutError:
-                if producer.done():
-                    producer.result()
-                    break
-                yield b": keepalive\n\n"
-                continue
-            if event is None:
-                break
-            yield event
+            done, _ = await asyncio.wait({pending}, timeout=interval)
+            if done:
+                try:
+                    return pending.result(), heartbeats
+                except StopAsyncIteration:
+                    return "", heartbeats
+            heartbeats.append(b": keepalive\n\n")
     finally:
-        producer.cancel()
-        await asyncio.gather(producer, return_exceptions=True)
+        if not pending.done():
+            pending.cancel()
 
 
-def _available_tool_names(body: ChatCompletionRequest) -> list[str]:
-    return [t.get("function", t).get("name") for t in (body.tools or [])]
+def _available_tool_names(tools: list[dict[str, Any]] | None) -> list[str]:
+    return [t.get("function", t).get("name") for t in (tools or [])]
 
 
 def _message_has_tool_run(m: Any) -> bool:
@@ -230,16 +233,17 @@ def _last_user_query_from_body(body: ChatCompletionRequest) -> str:
 
 
 def _non_streaming(text: str, body: ChatCompletionRequest,
+                   tools: list[dict[str, Any]] | None,
                    flat: FlatPrompt, ids: _CompletionIds) -> dict[str, Any]:
     """Non-streaming completion, with optional tool-call reconstruction."""
     user_q = _last_user_query_from_body(body)
-    if body.tools:
+    if tools:
         tool_calls, remaining = extract_tool_calls(
-            text, _available_tool_names(body), user_query=user_q,
+            text, _available_tool_names(tools), user_query=user_q,
         )
         if tool_calls:
-            return _tool_calls_payload(ids, remaining or "", tool_calls, flat.text)
-    return _completion_payload(ids, text, flat.text)
+            return _tool_calls_payload(ids, remaining or "", tool_calls, flat.total_chars)
+    return _completion_payload(ids, text, flat.total_chars)
 
 
 @router.post("/v1/chat/completions", response_model=None)
@@ -248,57 +252,35 @@ async def chat_completions(body: ChatCompletionRequest, request: Request,
     request.state.model = body.model  # logged even if it does not resolve
     spec = resolve_model(body.model, "chat")
     request.state.model = body.model or spec.id
+    tools = _effective_tools(body)
     user_q = _last_user_query_from_body(body)
-    tool_names = _available_tool_names(body)
-    log.info("chat_completions: stream=%s, tools=%s, user_q=%r, msgs=%d",
-             body.stream, tool_names, user_q, len(body.messages))
-    flat = flatten_messages([m.model_dump() for m in body.messages], tools=body.tools)
-    if not flat.text and not flat.images:
+    tool_names = _available_tool_names(tools)
+    log.info("chat_completions: stream=%s, tools=%s, tool_choice=%r, user_q=%r, msgs=%d",
+             body.stream, tool_names, body.tool_choice, user_q, len(body.messages))
+    flat = flatten_messages(
+        [m.model_dump() for m in body.messages],
+        tools=tools,
+        tool_choice=body.tool_choice,
+        overflow_threshold_chars=svc.settings.overflow_threshold_chars,
+        overflow_keep_recent_chars=svc.settings.overflow_keep_recent_chars,
+    )
+    if not flat.text and not flat.images and not flat.attachments:
         message = "messages contain no text or images"
         raise InvalidRequest(message)
 
-    gateway = chat_gateway(request, svc, spec.id)
-    req, cancel = await _build_chat_request(request, body, svc, flat)
+    req, cancel = await _build_chat_request(request, body, svc, flat, tools)
     completion_id = "chatcmpl-" + uuid.uuid4().hex[:24]
     created = int(time.time())
     model_name = body.model or spec.id
 
     ids = _CompletionIds(completion_id, created, model_name)
-    key_name = getattr(request.state, "key_name", None) or "admin"
-    prompt_preview = (user_q or flat.text)[:140]
-    svc.events.start_job(
-        completion_id,
-        kind="chat",
-        model=model_name,
-        prompt=prompt_preview,
-        key_name=key_name,
-    )
-
     if not body.stream:
         # The driver's final reply text itself, not a join of streamed deltas.
-        tok = current_job_id.set(completion_id)
-        try:
-            text = await gateway.chat_complete(req)
-        except BaseException as exc:
-            svc.events.finish_job(
-                completion_id,
-                status="failed",
-                error=str(exc) or type(exc).__name__,
-            )
-            raise
-        finally:
-            current_job_id.reset(tok)
-        usage = _usage(flat.text, text)
-        request.state.prompt_tokens = usage["prompt_tokens"]
-        request.state.completion_tokens = usage["completion_tokens"]
-        request.state.total_tokens = usage["total_tokens"]
-        svc.events.finish_job(completion_id, status="succeeded", total_tokens=usage["total_tokens"])
-        return _non_streaming(text, body, flat, ids)
+        return _non_streaming(await svc.gateway.chat_complete(req), body, tools, flat, ids)
 
-    current_job_id.set(completion_id)
     return await _streaming(
-        gateway.chat_stream(req),
-        _StreamCtx(svc, body, flat, ids, cancel, request, completion_id),
+        svc.gateway.chat_stream(req),
+        _StreamCtx(svc, body, tools, flat, ids, cancel),
     )
 
 
@@ -315,19 +297,10 @@ class _StreamCtx:
     """Bundle passed to the streaming SSE builders."""
     svc: Services
     body: ChatCompletionRequest
+    tools: list[dict[str, Any]] | None
     flat: FlatPrompt
     ids: _CompletionIds
     cancel: asyncio.Event
-    request: Request
-    job_id: str
-
-
-def _record_stream_tokens(ctx: _StreamCtx, produced: str) -> int:
-    usage = _usage(ctx.flat.text, produced)
-    ctx.request.state.prompt_tokens = usage["prompt_tokens"]
-    ctx.request.state.completion_tokens = usage["completion_tokens"]
-    ctx.request.state.total_tokens = usage["total_tokens"]
-    return int(usage["total_tokens"])
 
 
 def _chunk(ids: _CompletionIds, delta: dict[str, Any],
@@ -343,22 +316,13 @@ async def _stream_tools(stream: AsyncIterator[str], ctx: _StreamCtx,
                         first: str) -> AsyncIterator[bytes]:
     """Streamed chat with tool extraction (full output is buffered)."""
     produced = first or ""
-    chunks = 0
-    last_emit = time.monotonic()
-    if produced:
-        ctx.svc.events.update_job(ctx.job_id, stage="streaming", preview=produced[:160])
     async for delta in stream:
         produced += delta
-        chunks += 1
-        now = time.monotonic()
-        if chunks % 10 == 0 or (now - last_emit) >= 0.5:
-            last_emit = now
-            ctx.svc.events.update_job(ctx.job_id, stage="streaming", preview=produced[:160])
     user_q = _last_user_query_from_body(ctx.body)
     log.info("_stream_tools: produced len=%d, user_q=%r, text_preview=%r",
              len(produced), user_q, produced[:100])
     tool_calls, remaining = extract_tool_calls(
-        produced, _available_tool_names(ctx.body), user_query=user_q,
+        produced, _available_tool_names(ctx.tools), user_query=user_q,
     )
     if tool_calls:
         yield _tool_calls_chunk(ctx.ids.completion_id, ctx.ids.created, ctx.ids.model_name,
@@ -369,34 +333,21 @@ async def _stream_tools(stream: AsyncIterator[str], ctx: _StreamCtx,
         yield _sse(_chunk(ctx.ids, {}, "stop"))
     if (ctx.body.stream_options or {}).get("include_usage"):
         yield _usage_chunk(ctx.ids.completion_id, ctx.ids.created, ctx.ids.model_name,
-                           ctx.flat.text, produced)
-    total_tokens = _record_stream_tokens(ctx, produced)
-    ctx.svc.events.finish_job(ctx.job_id, status="succeeded", total_tokens=total_tokens)
+                           ctx.flat.total_chars, produced)
 
 
 async def _stream_plain(stream: AsyncIterator[str], ctx: _StreamCtx,
                         first: str) -> AsyncIterator[bytes]:
     """Streamed chat without tool extraction (deltas are forwarded)."""
     produced = first or ""
-    chunks = 0
-    last_emit = time.monotonic()
-    if produced:
-        ctx.svc.events.update_job(ctx.job_id, stage="streaming", preview=produced[:160])
     yield _sse(_chunk(ctx.ids, {"role": "assistant", "content": produced}))
     async for delta in stream:
         produced += delta
-        chunks += 1
-        now = time.monotonic()
-        if chunks % 10 == 0 or (now - last_emit) >= 0.5:
-            last_emit = now
-            ctx.svc.events.update_job(ctx.job_id, stage="streaming", preview=produced[:160])
         yield _sse(_chunk(ctx.ids, {"content": delta}))
     yield _sse(_chunk(ctx.ids, {}, "stop"))
     if (ctx.body.stream_options or {}).get("include_usage"):
         yield _usage_chunk(ctx.ids.completion_id, ctx.ids.created, ctx.ids.model_name,
-                           ctx.flat.text, produced)
-    total_tokens = _record_stream_tokens(ctx, produced)
-    ctx.svc.events.finish_job(ctx.job_id, status="succeeded", total_tokens=total_tokens)
+                           ctx.flat.total_chars, produced)
 
 
 async def _stream_events(stream: AsyncIterator[str], ctx: _StreamCtx,
@@ -404,35 +355,25 @@ async def _stream_events(stream: AsyncIterator[str], ctx: _StreamCtx,
     # ``first`` is the pre-fetched first delta when heartbeats are disabled;
     # when enabled it is None and the first token is awaited here, after the
     # 200 (headers) has already been committed to the client.
-    tok = current_job_id.set(ctx.job_id)
     try:
         if first is None:
-            try:
-                first = await anext(stream)
-            except StopAsyncIteration:
-                first = ""
-        if ctx.body.tools:
+            first, heartbeats = await _collect_first(stream, ctx.svc)
+            for beat in heartbeats:
+                yield beat
+        if ctx.tools:
             async for ev in _stream_tools(stream, ctx, first):
                 yield ev
         else:
             async for ev in _stream_plain(stream, ctx, first):
                 yield ev
     except Muse2APIError as exc:
-        ctx.svc.events.finish_job(ctx.job_id, status="failed", error=exc.message)
         yield _sse(exc.to_body())
-    except Exception as exc:
+    except Exception:
         log.exception("stream crashed")
-        ctx.svc.events.finish_job(ctx.job_id, status="failed", error=str(exc) or type(exc).__name__)
         yield _sse({"error": {"message": "internal error", "type": "server_error"}})
     finally:
-        current_job_id.reset(tok)
         ctx.cancel.set()
-        if ctx.job_id in ctx.svc.events.active_jobs:
-            ctx.svc.events.finish_job(ctx.job_id, status="failed", error="client disconnected")
-        try:
-            await stream.aclose()  # type: ignore[attr-defined]  # upstream stream is an async generator
-        except RuntimeError:
-            pass
+        await stream.aclose()  # type: ignore[attr-defined]  # upstream stream is an async generator
     yield _sse("[DONE]")
 
 
@@ -441,11 +382,8 @@ async def _streaming(stream: AsyncIterator[str], ctx: _StreamCtx) -> StreamingRe
     # With stream_heartbeat_interval set (C4), the 200 goes out immediately and
     # ': keepalive' SSE comments are sent while the first token is pending;
     # upstream errors then surface as SSE error events instead of HTTP codes.
-    interval = float(ctx.svc.settings.stream_heartbeat_interval)
-    if ctx.request.headers.get("X-Muse-SSE-Keepalive") == "1" and interval <= 0:
-        interval = 10.0
-    if interval > 0:
-        return StreamingResponse(_with_sse_keepalive(_stream_events(stream, ctx, None), interval),
+    if ctx.svc.settings.stream_heartbeat_interval > 0:
+        return StreamingResponse(_stream_events(stream, ctx, None),
                                  media_type="text/event-stream",
                                  headers={"Cache-Control": "no-cache",
                                           "X-Accel-Buffering": "no"})
@@ -457,13 +395,6 @@ async def _streaming(stream: AsyncIterator[str], ctx: _StreamCtx) -> StreamingRe
         first = await anext(stream)
     except StopAsyncIteration:
         first = ""
-    except BaseException as exc:
-        ctx.svc.events.finish_job(
-            ctx.job_id,
-            status="failed",
-            error=str(exc) or type(exc).__name__,
-        )
-        raise
 
     return StreamingResponse(_stream_events(stream, ctx, first),
                              media_type="text/event-stream",

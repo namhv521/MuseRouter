@@ -13,24 +13,22 @@ from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal, NoReturn
 
-from ..errors import FeatureNotImplemented, UpstreamProxyError
+from ..errors import FeatureNotImplemented
 
 if TYPE_CHECKING:
     import asyncio
 
     from ..accounts.model import Account
-    from ..core.media_refs import MediaReference
 
 ProgressCallback = Callable[[int], None]
 """Receives a 0-100 progress estimate."""
-
-DurationSource = Literal["prompt", "api", "both", "auto"]
 
 
 @dataclass
 class InputImage:
     data: bytes
     mime: str = "image/png"
+    filename: str | None = None
 
 
 @dataclass
@@ -57,8 +55,6 @@ class ImageRequest:
     timeout: float = 240.0
     on_progress: ProgressCallback | None = None
     cancel: asyncio.Event | None = None
-    references: list[MediaReference] = field(default_factory=list, repr=False)
-    """V2 only: complete ordered list, never send reference_images in addition."""
 
 
 @dataclass
@@ -71,10 +67,6 @@ class VideoRequest:
     timeout: float = 600.0
     on_progress: ProgressCallback | None = None
     cancel: asyncio.Event | None = None
-    references: list[MediaReference] = field(default_factory=list, repr=False)
-    """V2 only: complete ordered list, including any first frame."""
-    duration_source: DurationSource | None = None
-    """V2 normalized output intent. None preserves legacy/internal callers."""
 
 
 @dataclass
@@ -85,7 +77,6 @@ class MediaResult:
     width: int | None = None
     height: int | None = None
     revised_prompt: str | None = None
-    actual_model: str | None = None
 
 
 @dataclass
@@ -105,26 +96,12 @@ class DriverCapabilities:
     video: bool = False
     renew_session: bool = False
     quota: bool = False
-    image_v2: bool = False
-    video_v2: bool = False
 
 
 class MuseDriver(ABC):
     name: str = "base"
     requires_account: bool = True
     capabilities: DriverCapabilities = DriverCapabilities()
-
-    def resolve_proxy(self, account: Account) -> str:
-        """The proxy URL for ``account``, ``""`` for none. The service container
-        replaces this with the proxy list; without it, an account that names a
-        proxy is refused rather than sent out directly."""
-        if account.proxy_id:
-            message = "no proxy list is available for an account that uses a proxy"
-            raise UpstreamProxyError(message)
-        return ""
-
-    async def proxy_changed(self, account: Account) -> None:  # noqa: B027
-        """Drop whatever still goes out through ``account``'s previous route."""
 
     async def startup(self) -> None:  # noqa: B027
         """Acquire long-lived resources (browser process, HTTP client, ...)."""
@@ -134,6 +111,9 @@ class MuseDriver(ABC):
 
     def prewarm(self, account: Account) -> None:  # noqa: B027
         """Start getting ``account`` ready for its first request in the background."""
+
+    async def release_account(self, account_id: str) -> None:  # noqa: B027
+        """Free everything held for ``account_id`` (removed, disabled or given new cookies)."""
 
     async def health(self) -> dict[str, Any]:
         return {"driver": self.name, "ok": True}

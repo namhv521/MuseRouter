@@ -12,63 +12,9 @@ import re
 import time
 from typing import Any, cast
 
-from starlette.exceptions import HTTPException
-from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from ..services.request_log import RequestLog, current_record
-
-# 100 MiB decoded + base64 expansion and a bounded envelope for prompts and fields.
-MAX_MEDIA_BODY_BYTES = 140 * 1024 * 1024
-MAX_UPLOAD_BODY_BYTES = 51 * 1024 * 1024
-_MEDIA_POSTS = {
-    "/v1/images/generations", "/v1/images/edits", "/v1/videos",
-    "/v1/media/preflight", "/v1/files", "/admin/sample-videos",
-}
-
-
-class MediaBodyTooLarge(HTTPException):
-    def __init__(self) -> None:
-        super().__init__(413, "Media request body exceeds the Router size limit.")
-
-    def response(self) -> JSONResponse:
-        return JSONResponse(
-            {"error": {"type": "invalid_request_error", "code": "media_body_too_large",
-                       "message": self.detail}},
-            status_code=self.status_code,
-        )
-
-
-class MediaBodyLimit:
-    """Limit JSON and multipart bodies before FastAPI materializes them, including chunks."""
-
-    def __init__(self, app: ASGIApp) -> None:
-        self.app = app
-
-    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        path = scope.get("path", "").removeprefix(scope.get("root_path", ""))
-        if scope["type"] != "http" or scope["method"] != "POST" or path not in _MEDIA_POSTS:
-            await self.app(scope, receive, send)
-            return
-        limit = MAX_UPLOAD_BODY_BYTES if path in {"/v1/files", "/admin/sample-videos"} else MAX_MEDIA_BODY_BYTES
-        for key, val in scope.get("headers", []):
-            if key.lower() == b"content-length" and (
-                not val.isdigit() or len(val) > 16 or int(val) > limit
-            ):
-                await MediaBodyTooLarge().response()(scope, receive, send)
-                return
-        remaining = limit
-
-        async def limited_receive() -> Message:
-            nonlocal remaining
-            msg = await receive()
-            remaining -= len(msg.get("body", b""))
-            if remaining < 0:
-                raise MediaBodyTooLarge()
-            return msg
-
-        await self.app(scope, limited_receive, send)
-
 
 # Public media downloads are not API calls worth logging.
 _SKIP_PREFIXES = ("/v1/media/",)
@@ -169,10 +115,7 @@ class RequestLogMiddleware:
         record["latency_ms"] = int((time.perf_counter() - started) * 1000)
         if error_body and not record.get("error"):
             record["error"] = _error_message(bytes(error_body))
-        for field in (
-            "model", "key_id", "key_name", "task_id",
-            "prompt_tokens", "completion_tokens", "total_tokens",
-        ):
+        for field in ("model", "key_id", "key_name", "task_id"):
             if state.get(field) is not None:
                 record[field] = state[field]
         # Shielded so a client disconnect (task cancellation) still logs the row.

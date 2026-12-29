@@ -8,7 +8,6 @@ is a one-file fix.
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import os
 import time
 import uuid
@@ -18,26 +17,19 @@ from typing import Any, NamedTuple, cast
 import httpx
 
 from ..drivers.base import SessionInfo
-from ..errors import UpstreamAuthError, UpstreamError, UpstreamProxyError
-from ..net.proxy import (
-    check_proxy_auth_circuit,
-    note_proxy_auth_failure,
-    note_proxy_auth_success,
-    pace_proxy_handshake,
-)
-
-_REAL_ASYNC_CLIENT = httpx.AsyncClient
-_AUTH_ERR_WORDS = ("username", "password", "auth", "rejected")
+from ..errors import UpstreamAuthError, UpstreamError
 
 SITE = "https://muse.ai"
 NEW_THREAD_URL = f"{SITE}/thread/new"
 SESSION_API = f"{SITE}/api/session"
 VM_WAKE_API = f"{SITE}/api/hatch/vm/wake"
 
-# Cookies an account must have. Only the session cookie is required. muse.ai does
-# not set the others for every logged-in session: they are forwarded when present.
-SESSION_COOKIES = ("hatch_sess",)
-OPTIONAL_SESSION_COOKIES = ("hatch_vml", "hatch_native_auth_device", "hatch_gw")
+# Cookies that together make up a logged-in session.
+# Cookies an account must have. As of 2026-10 muse.ai no longer sets hatch_gw /
+# hatch_vml for every logged-in session, so they are optional: forwarded when
+# present, but not required.
+SESSION_COOKIES = ("hatch_sess", "hatch_native_auth_device")
+OPTIONAL_SESSION_COOKIES = ("hatch_gw", "hatch_vml")
 
 USER_AGENT = (
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
@@ -96,100 +88,6 @@ class WakeTiming(NamedTuple):
     clock: Callable[[], float] = time.monotonic
 
 
-class _PooledProxyClient:
-    """Persistent TLS/SOCKS5 client shared across accounts pinned to the same proxy."""
-
-    def __init__(self) -> None:
-        self.loop: asyncio.AbstractEventLoop | None = None
-        self.lock: asyncio.Lock | None = None
-        self.client: httpx.AsyncClient | None = None
-        self.warm: bool = False
-
-    def ensure_loop(self) -> asyncio.Lock:
-        loop = asyncio.get_running_loop()
-        if self.lock is None or self.loop is not loop:
-            self.loop = loop
-            self.lock = asyncio.Lock()
-            self.client = None
-            self.warm = False
-        return self.lock
-
-
-_PROXY_CLIENT_POOL: dict[str, _PooledProxyClient] = {}
-
-
-def _is_proxy_auth_error(exc: BaseException) -> bool:
-    text = str(exc).lower()
-    return any(word in text for word in _AUTH_ERR_WORDS)
-
-
-async def _renew_with_client(
-    client: httpx.AsyncClient,
-    jar: dict[str, str],
-    expires: dict[str, int],
-    *,
-    proxy: str,
-    wake_vm: bool,
-    timeout: float,
-    confirm_s: float | None,
-    poll_s: float,
-    sleep: Callable[[float], Awaitable[object]],
-    clock: Callable[[], float],
-) -> SessionInfo:
-    try:
-        resp = await client.get(
-            SESSION_API, headers={"Cookie": cookie_header(jar)}, timeout=timeout
-        )
-    except httpx.ProxyError as exc:
-        if not proxy:
-            raise
-        if _is_proxy_auth_error(exc):
-            note_proxy_auth_failure(proxy, clock=clock)
-        message = f"session request through the proxy failed ({type(exc).__name__})"
-        raise UpstreamProxyError(message) from None
-    except httpx.HTTPError as exc:
-        if not proxy:
-            raise
-        # Type only: the exception text may carry the proxy address.
-        message = f"session request through the proxy failed ({type(exc).__name__})"
-        raise UpstreamProxyError(message) from None
-
-    if proxy:
-        note_proxy_auth_success(proxy)
-    if resp.status_code == 403 and proxy:
-        # More likely the proxy's IP or region than a dead session.
-        message = "muse.ai refused the request (HTTP 403); check the proxy's IP and region"
-        raise UpstreamProxyError(message)
-    if resp.status_code in (401, 403):
-        message = f"session rejected by upstream (HTTP {resp.status_code})"
-        raise UpstreamAuthError(message)
-    if resp.status_code >= 400:
-        message = f"session endpoint returned HTTP {resp.status_code}"
-        raise UpstreamError(message)
-
-    _merge_cookies(resp, jar, expires)
-    body = _json_body(resp)
-    # Persisted with the account, so keep only short strings.
-    meta: dict[str, Any] = {
-        key: (str(body[src])[:128] if body.get(src) is not None else None)
-        for key, src in (("session_status", "status"), ("vm_id", "vm_id"),
-                         ("vm_state", "vm_state"))
-    }
-
-    if wake_vm and meta["vm_id"] and meta["vm_state"] != "DISABLED":
-        timing = WakeTiming(
-            timeout=timeout,
-            confirm_s=wake_confirm_seconds() if confirm_s is None else confirm_s,
-            poll_s=poll_s,
-            sleep=sleep,
-            clock=clock,
-        )
-        meta.update(await _wake_vm(client, jar, expires, meta["vm_id"], timing))
-
-    return SessionInfo(ok=meta["session_status"] == "assigned", cookies=jar,
-                       cookie_expires=expires, meta=meta)
-
-
 async def renew_session(
     cookies: dict[str, str],
     *,
@@ -199,7 +97,6 @@ async def renew_session(
     poll_s: float = WAKE_POLL_SECONDS,
     sleep: Callable[[float], Awaitable[object]] = asyncio.sleep,
     clock: Callable[[], float] = time.monotonic,
-    proxy: str = "",
 ) -> SessionInfo:
     """Hit the session endpoint, which rotates short-lived cookies via Set-Cookie,
     and optionally wake the account's cloud workspace so the first request is fast.
@@ -210,10 +107,7 @@ async def renew_session(
     last state seen while polling (None when no poll succeeded) and
     ``meta["vm_wake_ok"]`` is True for RUNNING, False for any other state seen, and
     None when no state was seen. ``meta["vm_wake_http"]`` records the wake's own
-    status code (or exception name) for diagnosis.
-
-    With ``proxy`` set every call goes through it and the ``*_proxy``
-    environment variables are ignored; without it they apply as before."""
+    status code (or exception name) for diagnosis."""
     headers = {
         "User-Agent": USER_AGENT,
         "Origin": SITE,
@@ -222,83 +116,36 @@ async def renew_session(
     }
     jar = dict(cookies)
     expires: dict[str, int] = {}
-    if proxy and (rem := check_proxy_auth_circuit(proxy, clock=clock)) > 0:
-        message = (
-            "session request through the proxy paused for SOCKS5 cooldown "
-            f"({int(rem) + 1}s left)"
-        )
-        raise UpstreamProxyError(message)
+    async with httpx.AsyncClient(timeout=timeout, headers=headers) as client:
+        resp = await client.get(SESSION_API, headers={"Cookie": cookie_header(jar)})
+        if resp.status_code in (401, 403):
+            message = f"session rejected by upstream (HTTP {resp.status_code})"
+            raise UpstreamAuthError(message)
+        if resp.status_code >= 400:
+            message = f"session endpoint returned HTTP {resp.status_code}"
+            raise UpstreamError(message)
 
-    use_pool = bool(proxy) and httpx.AsyncClient is _REAL_ASYNC_CLIENT
-    if use_pool:
-        entry = _PROXY_CLIENT_POOL.get(proxy)
-        if entry is None:
-            entry = _PooledProxyClient()
-            _PROXY_CLIENT_POOL[proxy] = entry
-        lock = entry.ensure_loop()
-        async with lock:
-            if (rem := check_proxy_auth_circuit(proxy, clock=clock)) > 0:
-                message = (
-                    "session request through the proxy paused for SOCKS5 cooldown "
-                    f"({int(rem) + 1}s left)"
-                )
-                raise UpstreamProxyError(message)
-            if entry.client is None:
-                await pace_proxy_handshake(proxy, sleep=sleep, clock=clock)
-                entry.client = httpx.AsyncClient(
-                    timeout=timeout,
-                    headers=headers,
-                    proxy=proxy,
-                    trust_env=False,
-                    limits=httpx.Limits(
-                        max_keepalive_connections=2,
-                        max_connections=2,
-                        keepalive_expiry=240.0,
-                    ),
-                )
-                entry.warm = False
-            try:
-                entry.client.cookies.clear()
-                info = await _renew_with_client(
-                    entry.client,
-                    jar,
-                    expires,
-                    proxy=proxy,
-                    wake_vm=wake_vm,
-                    timeout=timeout,
-                    confirm_s=confirm_s,
-                    poll_s=poll_s,
-                    sleep=sleep,
-                    clock=clock,
-                )
-                entry.warm = True
-                return info
-            except UpstreamProxyError:
-                dead, entry.client, entry.warm = entry.client, None, False
-                if dead is not None:
-                    with contextlib.suppress(Exception):
-                        await dead.aclose()
-                raise
-            finally:
-                if entry.client is not None:
-                    entry.client.cookies.clear()
+        _merge_cookies(resp, jar, expires)
+        body = _json_body(resp)
+        # Persisted with the account, so keep only short strings.
+        meta: dict[str, Any] = {
+            key: (str(body[src])[:128] if body.get(src) is not None else None)
+            for key, src in (("session_status", "status"), ("vm_id", "vm_id"),
+                             ("vm_state", "vm_state"))
+        }
 
-    route: dict[str, Any] = {"proxy": proxy, "trust_env": False} if proxy else {}
-    async with httpx.AsyncClient(timeout=timeout, headers=headers, **route) as client:
-        if proxy:
-            await pace_proxy_handshake(proxy, sleep=sleep, clock=clock)
-        return await _renew_with_client(
-            client,
-            jar,
-            expires,
-            proxy=proxy,
-            wake_vm=wake_vm,
-            timeout=timeout,
-            confirm_s=confirm_s,
-            poll_s=poll_s,
-            sleep=sleep,
-            clock=clock,
-        )
+        if wake_vm and meta["vm_id"] and meta["vm_state"] != "DISABLED":
+            timing = WakeTiming(
+                timeout=timeout,
+                confirm_s=wake_confirm_seconds() if confirm_s is None else confirm_s,
+                poll_s=poll_s,
+                sleep=sleep,
+                clock=clock,
+            )
+            meta.update(await _wake_vm(client, jar, expires, meta["vm_id"], timing))
+
+    return SessionInfo(ok=meta["session_status"] == "assigned", cookies=jar,
+                       cookie_expires=expires, meta=meta)
 
 
 async def _wake_vm(
@@ -320,8 +167,8 @@ async def _wake_vm(
     except httpx.HTTPError as exc:
         meta["vm_wake_http"] = type(exc).__name__
     meta["vm_state_after"] = await _confirm_running(client, jar, expires, timing)
-    # None when no poll answered or state is UNKNOWN: unknown is not evidence the VM is down.
-    meta["vm_wake_ok"] = (None if meta["vm_state_after"] in (None, "UNKNOWN")
+    # None when no poll answered: unknown is not evidence the VM is down.
+    meta["vm_wake_ok"] = (None if meta["vm_state_after"] is None
                           else meta["vm_state_after"] == "RUNNING")
     return meta
 

@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Python-3.11%2B-blue?logo=python" alt="Python" />
+  <img src="https://img.shields.io/badge/Python-3.10%2B-blue?logo=python" alt="Python" />
   <img src="https://img.shields.io/badge/FastAPI-async-009688?logo=fastapi" alt="FastAPI" />
   <img src="https://img.shields.io/badge/API-OpenAI%20Compatible-green" alt="OpenAI Compatible" />
   <img src="https://img.shields.io/badge/status-v0.1%20framework-orange" alt="Status" />
@@ -18,11 +18,22 @@
 
 ---
 
+[![muse2api × Mozhenzhen](docs/images/mozhenzhen-en-3x1-muse2api.jpg)](https://mozhenzhen.com/go/muse2api)
+
+**Partner Pick: Stop overpaying for AI — verify models, compare real API & coding plan costs, and find free credits on [Mozhenzhen](https://mozhenzhen.com/go/muse2api) before you pay:**
+
+- **Overpaying for APIs or coding plans? [Price & Plans]** 1,970+ models · 490K+ quotes across 10,900+ relays & 163 regional official plans — see which option actually costs less for your usage.
+- **Worried about fake or nerfed endpoints? [Verification]** 167K+ public fingerprint verification reports, benchmark checks, and real developer reviews to spot model swaps before you pay.
+- **Looking for free developer credits? [Free Tiers]** Daily updated official free tiers, promos, and community relay hubs — backed by an open GitHub dataset.
+- **Query inside Claude Code, Cursor, or your agent? [Zero-Key MCP & OSS Hub]** 15 read-only zero-key MCP tools, Agent Skill, plus 6,700+ AI apps (5,400+ open-source).
+- **100% Free for Users · Mozhenzhen doesn't sell AI services — rankings & checks are strictly data-driven** Check now: [mozhenzhen.com](https://mozhenzhen.com/go/muse2api)
+
+---
+
 ## Contents
 
 - [Overview](#overview)
 - [Status](#status)
-- [Muse media V2](#muse-media-v2)
 - [Architecture](#architecture)
 - [Project layout](#project-layout)
 - [Quick start](#quick-start)
@@ -71,12 +82,6 @@ The project focuses on **clean engineering and easy collaboration**:
 | Cookie import browser extension | ✅ Implemented | MV3 popup in `src/muse2api/web/extension/`, downloadable from the dashboard |
 | Storage backends (SQLite / Redis) | 🚧 Reserved | Accounts still use a JSON store; the request log is SQLite |
 | Prometheus metrics | 🚧 Reserved | Basic aggregates exist at `/admin/stats` |
-
-## Muse media V2
-
-The gateway distinguishes a requested model from the model verified for a particular browser account. `muse-image-2.0` and `muse-video-2.0` are explicit requests, never aliases for the legacy models. A catalogue entry, an Auto label, or a limit documented for Meta's separate Model API does not authorize a request through the Muse web channel. Check `/v1/models` and the Dashboard; the adapter rejects combinations that it cannot verify rather than downgrading them.
-
-See the [local acceptance notes](docs/muse-v2-acceptance.md) for offline tests, the evidence required for web activation, and the guarded Studio build procedure.
 
 ## Architecture
 
@@ -173,15 +178,44 @@ If `MUSE2API_API_KEY` is not set, a key is generated on first start and saved to
 
 ### Docker
 
+Multi-architecture images are published to GitHub Container Registry whenever an upstream Git tag is created:
+
+- `ghcr.io/www222fff/muse2api:<tag>` preserves the exact Git tag (for example, `:1.0`).
+- `ghcr.io/www222fff/muse2api:latest` points to the highest stable numeric tag.
+- Images support `linux/amd64` and `linux/arm64`. Pre-release tags are published under their exact tag but do not move `:latest`.
+
+For anonymous pulls, the GHCR package must be set to **Public** in the package settings. Private packages require `docker login ghcr.io`.
+
 ```bash
 cp .env.example .env
+docker pull ghcr.io/www222fff/muse2api:latest
+docker run -d \
+  --name muse2api \
+  --restart unless-stopped \
+  --env-file .env \
+  -e MUSE2API_HOST=0.0.0.0 \
+  -p 18610:18610 \
+  --shm-size=1gb \
+  -v muse2api-data:/app/data \
+  ghcr.io/www222fff/muse2api:latest
+```
+
+To pin a specific release, replace `:latest` with its exact upstream tag, for example `ghcr.io/www222fff/muse2api:1.0`. The named volume keeps accounts, API keys and generated media across container replacements.
+
+To build from source instead:
+
+```bash
 docker compose up -d --build
 ```
+
+The image uses `chromium-headless-shell` with site isolation off to save space and memory (override with `MUSE2API_BROWSER_SITE_ISOLATION=true`).
+
+The image runs as a non-root user without a setuid sandbox helper, so Chromium needs `--no-sandbox` there. Set `MUSE2API_CHROMIUM_NO_SANDBOX=1` in `.env` before starting; without it the container restart-loops with `No usable sandbox!` in `data/chromium-output.log`. The browser only ever visits muse.ai and the port is bound to localhost, so the sandbox buys little inside the container.
 
 ### Use a real account (browser driver)
 
 1. Install Chromium or Chrome and set `MUSE2API_DRIVER=browser` in `.env`.
-2. Export the cookies from a browser that is logged in to muse.ai. Only `hatch_sess` is required; `hatch_native_auth_device`, `hatch_gw` and `hatch_vml` are passed through when present. Import all muse.ai cookies, including `__Host-` ones.
+2. Export the cookies from a browser that is logged in to muse.ai. At least `hatch_sess` and `hatch_native_auth_device` are required; `hatch_gw` and `hatch_vml` are passed through when present. Import all muse.ai cookies, including `__Host-` ones.
 3. Import the account through the Admin API (see the example below).
 
 ## API examples
@@ -211,7 +245,7 @@ print(resp.choices[0].message.content)
 
 **Multi-turn conversations**
 
-Chat is stateless by default: each request opens a new muse.ai thread and sends the full `messages` history, so clients never share a thread. Pass a stable `user` to keep one conversation on one thread; follow-ups then send only the new user turn, which is faster. The key is scoped by API key, so two keys sending the same `user` stay apart. Each account serves `MUSE2API_ACCOUNT_MAX_CONCURRENCY` conversations at once (default 4), one tab each, and can optionally keep `MUSE2API_WARM_THREADS` started threads (default 0, disabled) so a new conversation answers in about 5s instead of 20-40s. Each muse.ai account runs on one cloud VM, and conversations on the same account slow each other down: measured on one account, one request at a time took about 5s, three at once about 20s each, and ten at once 33-95s with a timeout. More tabs per account do not help; for about 10 people use 3 or more accounts, which the pool spreads requests across.
+Chat is stateless by default: each request opens a new muse.ai thread and sends the full `messages` history, so clients never share a thread. Pass a stable `user` to keep one conversation on one thread; follow-ups then send only the new user turn, which is faster. The key is scoped by API key, so two keys sending the same `user` stay apart. Each account serves `MUSE2API_ACCOUNT_MAX_CONCURRENCY` conversations at once (default 4), one tab each, and keeps `MUSE2API_WARM_THREADS` started threads (default 2) so a new conversation answers in about 5s instead of 20-40s. Each muse.ai account runs on one cloud VM, and conversations on the same account slow each other down: measured on one account, one request at a time took about 5s, three at once about 20s each, and ten at once 33-95s with a timeout. More tabs per account do not help; for about 10 people use 3 or more accounts, which the pool spreads requests across.
 
 **Text to image**
 
@@ -220,6 +254,10 @@ curl http://localhost:18610/v1/images/generations \
   -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
   -d '{"prompt":"A cyberpunk street on a rainy night","size":"16:9","response_format":"url"}'
 ```
+
+**Resolution**
+
+muse.ai renders a generated image in the chat as a ~500px preview and keeps the full-size file behind the click-to-open viewer. With `MUSE2API_IMAGE_FULLRES=true` (default) the gateway opens that viewer after each generation and returns the original instead — 2048x1152 by default for 16:9, or whatever size you ask for in the prompt (`4K, 3840x2160`). If the viewer does not show a larger image within `MUSE2API_IMAGE_FULLRES_WAIT` seconds, the preview is returned instead. Set `MUSE2API_IMAGE_FULLRES=false` to keep the old behaviour. The `size` parameter only selects the aspect ratio.
 
 **Transparent background**
 
@@ -293,7 +331,6 @@ curl http://localhost:18610/admin/accounts \
 | GET | `/admin/accounts/{id}/quota[?refresh=1]` | Quota snapshot (cached 30 min; `refresh=1` reads it again; 409 `account_busy` when every tab is busy) |
 | GET | `/admin/extension.zip` | The cookie-import Chrome extension |
 | GET | `/admin/status` · `/admin/tasks` | Service status · task list |
-| DELETE | `/admin/tasks[?failed_only=true]` | Clear finished tasks from the history (queued and running ones are kept) |
 | GET/POST/PATCH/DELETE | `/admin/keys[/{id}]` | Client API keys (create returns the key once; PATCH renames / revokes) |
 | GET | `/admin/requests` · `/admin/stats?window=1h\|24h\|7d` | Request log (filters: `key_id`, `account_id`, `status=2xx\|4xx\|5xx`, `path`, `since`, `hide_polls`) · aggregates |
 | GET | `/dashboard` | Web dashboard (asks for the admin key in the browser) |
@@ -335,27 +372,6 @@ The extension reads the muse.ai cookies with their expiry and posts them to `POS
 
 Besides the admin key and `MUSE2API_API_KEY` (still accepted, logged as `legacy`), `/v1/*` accepts any non-revoked key created on the dashboard or with `POST /admin/keys {"name": "..."}`. Keys look like `m2a-...` and are shown once; `data/keys.json` stores only their SHA-256 hash and an 8-character prefix. Every `/v1/*` request (except `/v1/media/*` downloads) is recorded in `data/requests.db` (SQLite) with its key, model, account, status, latency and client IP (`CF-Connecting-IP` / `X-Forwarded-For` aware). Task status polls are flagged so the dashboard and stats can leave them out.
 
-## Per-account proxies
-
-Add proxies on the dashboard's **Proxy** page, then pick one on each account card (or while importing cookies). HTTP, HTTPS and SOCKS5 work, with or without a username and password.
-
-- An account with a proxy uses it for both its browser context and session renewal. The `*_proxy` environment variables and `MUSE2API_BROWSER_PROXY` do not apply to it.
-- Accounts without a proxy behave as before.
-- It fails closed: a dead, deleted or unreadable proxy is an error, never a direct connection. A proxy that accounts still use cannot be deleted.
-- Changing a proxy lets running requests finish on the old route; new requests use the new one.
-- Chromium is started with `--webrtc-ip-handling-policy=disable_non_proxied_udp`, so WebRTC cannot reveal the server's IP.
-
-| Method | Path | |
-|---|---|---|
-| `GET` / `POST` | `/admin/proxies` | list; add `{"url": ...}` or `{"text": "name \| host:port:user:pass
-..."}` |
-| `PATCH` / `DELETE` | `/admin/proxies/{id}` | rename or change the address; delete (409 while in use) |
-| `POST` | `/admin/proxies/{id}/test` | show the exit IP (calls api.ipify.org) |
-| `POST` | `/admin/proxies/test-url` | `{"url": ...}`: test an address without saving it |
-| `PATCH` | `/admin/accounts/{id}` | `{"proxy_id": "px_..."}`, or `""` for none |
-
-Limits: proxy passwords are stored in plain text in `data/proxies.json` (protect the data directory); the loopback relay that signs in to a proxy does not authenticate local processes; HTTP and SOCKS5 proxies receive the password unencrypted; images fetched from URLs in API requests are downloaded directly. Logging in to muse.ai to get cookies happens in your own browser, not through these proxies.
-
 ## Configuration
 
 All settings come from environment variables (prefix `MUSE2API_`) or a `.env` file. See [.env.example](.env.example) for the full list. The most common ones:
@@ -373,7 +389,9 @@ All settings come from environment variables (prefix `MUSE2API_`) or a `.env` fi
 | `MUSE2API_POOL_STRATEGY` | `lru` | Account scheduling: `lru` / `round_robin` / `affinity` |
 | `MUSE2API_MAX_FAILOVER` | `2` | Maximum number of retries on another account |
 | `MUSE2API_ACCOUNT_MAX_CONCURRENCY` | `4` | Parallel requests per account (browser driver: one tab each, about 300 MB of memory per tab) |
-| `MUSE2API_WARM_THREADS` | `0` | Opt-in only; set to 0 for no-submit health checks. Existing environment settings override this default. Pre-started threads kept per account. A new muse.ai thread takes 20-40s to answer its first message, a started one about 5s, so chats that need a new thread go into a warm one. Each costs one extra short message of quota; needs a concurrency of at least 2 |
+| `MUSE2API_WARM_THREADS` | `2` | Pre-started threads kept per account. A new muse.ai thread takes 20-40s to answer its first message, a started one about 5s, so chats that need a new thread go into a warm one. Each costs one extra short message of quota; needs a concurrency of at least 2 |
+| `MUSE2API_OVERFLOW_THRESHOLD_CHARS` | `350000` | Prompt length (chars) above which older turns or an oversized final turn are attached as `.txt` files instead of stuffed into the chat textarea (`0` disables) |
+| `MUSE2API_OVERFLOW_KEEP_RECENT_CHARS` | `120000` | Inline character budget reserved for the newest turns when long-context overflow triggers |
 | `MUSE2API_CHROMIUM_PATH` | auto-detected | Path to the browser executable |
 | `MUSE2API_KEEPALIVE_ENABLED` | `true` | Periodically renew sessions and wake each account's VM in the background |
 | `MUSE2API_KEEPALIVE_INTERVAL` | `600` | Seconds between keepalive rounds |

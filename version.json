@@ -1,5 +1,0 @@
-{
-  "version": "0.6.3",
-  "updated_at": "2026-12-11",
-  "changelog": "Bản cập nhật v0.6.3: Vá lỗi lấy video từ thẻ lightbox mới của muse.ai (hết timeout 25 phút), tự động điền hộp thoại tên lần đầu, cắt treo sớm nếu attachment không trả video, thêm giao diện kéo-thả file .txt nạp nhanh Proxy (lọc lỗi + tự chia nick), và tối ưu SOCKS5/điều hướng."
-}

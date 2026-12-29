@@ -11,15 +11,6 @@ from fastapi.testclient import TestClient
 from muse2api.config import Settings
 
 
-def test_dashboard_entry(client: TestClient):
-    for method in ("GET", "HEAD"):
-        response = client.request(method, "/", follow_redirects=False)
-        assert response.status_code == 307
-        assert response.headers["location"] == "/dashboard"
-    assert "<title>" in client.get("/").text
-    assert client.get("/admin/status").status_code == 401
-
-
 def test_health(client: TestClient):
     assert client.get("/healthz").json()["ok"] is True
     assert client.get("/readyz").json()["ready"] is True
@@ -29,18 +20,6 @@ def test_auth_required(client: TestClient):
     r = client.get("/v1/models")
     assert r.status_code == 401
     assert r.json()["error"]["code"] == "invalid_api_key"
-
-
-@pytest.mark.parametrize(
-    "headers",
-    [
-        {"Authorization": "Bearer LLM_anything"},
-        {"x-api-key": "LLM_anything"},
-        {"Authorization": "Bearer wrong", "User-Agent": "muse-build/1.0"},
-    ],
-)
-def test_auth_rejects_unknown_tokens(client: TestClient, headers: dict[str, str]):
-    assert client.get("/v1/models", headers=headers).status_code == 401
 
 
 def test_models(client: TestClient, auth: dict[str, str]):
@@ -411,7 +390,7 @@ def test_admin_accounts_crud(client: TestClient, auth: dict[str, str], admin: di
     assert r.status_code == 200
     acc = r.json()["account"]
     assert acc["cookies"]["hatch_sess"] != "secretvalue123"
-    assert r.json()["missing_cookies"] == []
+    assert r.json()["missing_cookies"] == ["hatch_native_auth_device"]
 
     patched = client.patch(f"/admin/accounts/{acc['id']}", headers=admin, json={"enabled": False})
     assert patched.json()["account"]["enabled"] is False
@@ -582,8 +561,7 @@ def test_missing_session_cookies_vm_cookies_optional():
     from muse2api.upstream.muse import missing_session_cookies
 
     assert missing_session_cookies({"hatch_sess": "s", "hatch_native_auth_device": "d"}) == []
-    assert missing_session_cookies({"hatch_sess": "s"}) == []
-    assert missing_session_cookies({"hatch_native_auth_device": "d"}) == ["hatch_sess"]
+    assert missing_session_cookies({"hatch_sess": "s"}) == ["hatch_native_auth_device"]
 
 
 async def test_browser_set_cookies_host_prefix_uses_url():
@@ -603,22 +581,3 @@ async def test_browser_set_cookies_host_prefix_uses_url():
     host = by_name["__Host-hatch_one_tap"]  # type: ignore[unsupported-operation]
     assert "domain" not in host  # type: ignore[not-iterable]
     assert host["url"] == "https://muse.ai/" and host["path"] == "/" and host["secure"]  # type: ignore[unsupported-operation]
-
-
-@pytest.mark.parametrize("part_type", ["video_url", "input_video"])
-def test_chat_accepts_video_attachment(client: TestClient, auth: dict[str, str], part_type: str):
-    url = "data:video/mp4;base64," + base64.b64encode(b"fake-video").decode()
-    content = [{"type": "text", "text": "watch"}, {"type": part_type, "video_url": {"url": url}}]
-    r = client.post("/v1/chat/completions", headers=auth, json={
-        "model": "muse-chat", "messages": [{"role": "user", "content": content}]})
-    assert r.status_code == 200
-    assert "(with 1 video(s))" in r.json()["choices"][0]["message"]["content"]
-
-
-def test_chat_rejects_oversized_video(client: TestClient, auth: dict[str, str], monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setattr("muse2api.core.media.MAX_VIDEO_BYTES", 4)
-    url = "data:video/mp4;base64," + base64.b64encode(b"fake-video").decode()
-    r = client.post("/v1/chat/completions", headers=auth, json={
-        "model": "muse-chat",
-        "messages": [{"role": "user", "content": [{"type": "video_url", "video_url": {"url": url}}]}]})
-    assert r.status_code == 400

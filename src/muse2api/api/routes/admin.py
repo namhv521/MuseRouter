@@ -6,52 +6,28 @@ extension for one-click cookie import (served by ``GET /admin/extension.zip``).
 
 from __future__ import annotations
 
-import asyncio
-import contextlib
-import hmac
 import io
-import json
 import time
 import zipfile
-from collections.abc import AsyncIterator, Awaitable, Callable
 from pathlib import Path
 from typing import Annotated, Any, Literal, cast
 
-from fastapi import APIRouter, Depends, Query, Request
-from fastapi.responses import Response, StreamingResponse
+from fastapi import APIRouter, Depends
+from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
 from ... import __version__
 from ...accounts.keepalive import renew_account
 from ...accounts.model import Account, AccountStatus
-from ...accounts.pool import AccountPool
-from ...accounts.proxy_store import ProxyEntry
 from ...auth.keys import ApiKey
-from ...core.image_checks import DEFAULT_WEEKLY_COOLDOWN_S, parse_reset_timestamp
-from ...core.models import resolve_model
-from ...drivers.base import ProgressCallback, VideoRequest
-from ...errors import Conflict, InvalidRequest, Muse2APIError, NotFound, Unauthorized
-from ...net.exit_ip import probe_proxy
-from ...net.proxy import ProxyConfigError
+from ...errors import InvalidRequest, Muse2APIError, NotFound
 from ...services.container import Services
-from ...services.events import current_job_id
-from ...services.gateway import Gateway
 from ...services.request_log import RequestQuery
 from ...upstream.muse import missing_session_cookies
-from ..deps import get_services, public_base, require_admin_key
-from ..schemas import (
-    AccountCreate,
-    AccountsImportRequest,
-    AccountUpdate,
-    KeyCreate,
-    KeyUpdate,
-    ProxyCreate,
-    ProxyTest,
-    ProxyUpdate,
-)
+from ..deps import get_services, require_admin_key
+from ..schemas import AccountCreate, AccountsImportRequest, AccountUpdate, KeyCreate, KeyUpdate
 
 router = APIRouter(prefix="/admin", tags=["admin"], dependencies=[Depends(require_admin_key)])
-events_router = APIRouter(prefix="/admin", tags=["admin"])
 
 EXTENSION_DIR = Path(__file__).resolve().parents[2] / "web" / "extension"
 """Unpacked Chrome extension that imports muse.ai cookies into this gateway."""
@@ -120,8 +96,7 @@ def _build_account(item: AccountCreate) -> Account:
         message = "cookies must not be empty"
         raise InvalidRequest(message)
     return Account(label=item.label, cookies=cookies,
-                   cookie_expires={**expires, **item.cookie_expires}, enabled=item.enabled,
-                   proxy_id=item.proxy_id, priority=item.priority)
+                   cookie_expires={**expires, **item.cookie_expires}, enabled=item.enabled)
 
 
 def _get(svc: Services, account_id: str) -> Account:
@@ -139,94 +114,18 @@ async def status(svc: Annotated[Services, Depends(get_services)]) -> dict[str, A
         "driver": await svc.driver.health(),
         "capabilities": svc.driver.capabilities.__dict__,
         "accounts": svc.pool.stats(),
-        "availability":svc.pool.availability(),
-        "features": {
-            "sample_video_reuse_enabled": svc.settings.sample_video_reuse_enabled,
-            "gemini_enabled": svc.gemini is not None,
-        },
     }
 
 
 @router.get("/accounts")
 async def list_accounts(svc: Annotated[Services, Depends(get_services)]) -> dict[str, Any]:
-    return accounts_snapshot(svc.pool)
-
-
-def accounts_snapshot(pool: AccountPool) -> dict[str, Any]:
-    """A single pool read per refresh, never a per-card request to the provider."""
-    ready = {a.id for a in pool._candidates((), "video")[0]}
-    rows = [{**a.public(), "readiness": pool.probe_status(a, video_candidates=ready)}
-            for a in pool.all()]
-    return {"data": rows, "availability": pool.availability(),
-            "probes": {"server_time": pool.wall_time(),
-                       "active": sum(row["readiness"]["probing"] for row in rows),
-                       "limit": pool.probe_limit}}
-
-
-@router.post("/accounts/{account_id}/probe")
-async def schedule_probe(account_id: str,
-                         svc: Annotated[Services, Depends(get_services)]) -> dict[str, bool]:
-    """Queue only one read-only session check; never renew, refresh quota, or submit."""
-    return {"ok": True, "changed": await svc.pool.request_probe(_get(svc, account_id))}
-
-
-@router.post("/accounts/{account_id}/probe/pause")
-async def pause_probe(account_id: str,
-                      svc: Annotated[Services, Depends(get_services)]) -> dict[str, bool]:
-    return {"ok": True, "changed": await svc.pool.set_probe_paused(_get(svc, account_id), True)}
-
-
-@router.post("/accounts/{account_id}/probe/resume")
-async def resume_probe(account_id: str,
-                       svc: Annotated[Services, Depends(get_services)]) -> dict[str, bool]:
-    return {"ok": True, "changed": await svc.pool.set_probe_paused(_get(svc, account_id), False)}
-
-
-def _healthy_proxies(svc: Services) -> list[ProxyEntry]:
-    """Return proxies eligible for auto-assignment: tested OK first, else untested; never failed."""
-    all_px = svc.proxies.all()
-    if not all_px:
-        return []
-    ok = [p for p in all_px if isinstance(p.last_test, dict) and p.last_test.get("ok") is True]
-    if ok:
-        return ok
-    return [p for p in all_px if not isinstance(p.last_test, dict) or p.last_test.get("ok") is not False]
-
-
-def _pick_least_loaded_proxy(svc: Services) -> str:
-    candidates = _healthy_proxies(svc)
-    if not candidates:
-        return ""
-    counts: dict[str, int] = {p.id: 0 for p in candidates}
-    for acc in svc.pool.all():
-        if acc.proxy_id in counts:
-            counts[acc.proxy_id] += 1
-    return min(candidates, key=lambda p: counts[p.id]).id
-
-
-async def _add_account(svc: Services, item: AccountCreate) -> Account:
-    acc = _build_account(item)
-    async with svc.proxies.lock:
-        if acc.proxy_id:
-            _check_proxy_id(svc, acc.proxy_id)
-        else:
-            acc.proxy_id = _pick_least_loaded_proxy(svc)
-        await svc.pool.upsert(acc)
-    return acc
-
-
-def _check_proxy_id(svc: Services, proxy_id: str) -> None:
-    if not proxy_id:
-        return
-    try:
-        svc.proxies.get(proxy_id)
-    except NotFound as e:
-        raise InvalidRequest(e.message) from None
+    return {"data": [a.public() for a in svc.pool.all()]}
 
 
 @router.post("/accounts")
 async def create_account(body: AccountCreate, svc: Annotated[Services, Depends(get_services)]) -> dict[str, Any]:
-    acc = await _add_account(svc, body)
+    acc = _build_account(body)
+    await svc.pool.upsert(acc)
     return {"account": acc.public(), "missing_cookies": missing_session_cookies(acc.cookies)}
 
 
@@ -237,10 +136,11 @@ async def import_accounts(body: AccountsImportRequest,
     results: list[dict[str, Any]] = []
     for i, item in enumerate(body.accounts):
         try:
-            acc = await _add_account(svc, item)
+            acc = _build_account(item)
         except Muse2APIError as e:
             results.append({"index": i, "ok": False, "error": e.message, "code": e.code})
             continue
+        await svc.pool.upsert(acc)
         results.append({"index": i, "ok": True, "account": acc.public(),
                         "missing_cookies": missing_session_cookies(acc.cookies)})
     return {"data": results}
@@ -249,45 +149,26 @@ async def import_accounts(body: AccountsImportRequest,
 @router.patch("/accounts/{account_id}")
 async def update_account(account_id: str, body: AccountUpdate,
                          svc: Annotated[Services, Depends(get_services)]) -> dict[str, Any]:
-    cookies: dict[str, str] | None = None
-    expires: dict[str, int] = {}
-    if body.cookies is not None:  # parsed first: a bad paste must change nothing
-        parsed, expires = parse_cookies(body.cookies)
-        cookies = {k: v for k, v in parsed.items() if v}
-        if not isinstance(body.cookies, dict) and (missing := missing_session_cookies(cookies)):
-            message = f"missing cookie: {', '.join(missing)}"
-            raise InvalidRequest(message)
-    async with svc.proxies.lock:
-        acc = _get(svc, account_id)
-        moved = body.proxy_id is not None and body.proxy_id != acc.proxy_id
-        if moved:
-            _check_proxy_id(svc, body.proxy_id or "")
-            acc.proxy_id = body.proxy_id or ""
-            if acc.status == AccountStatus.COOLING:  # a bad proxy may be why
-                acc.status, acc.cooldown_until, acc.last_error = AccountStatus.ACTIVE, 0.0, None
-            await svc.pool.upsert(acc)
-    if moved:
-        await svc.driver.proxy_changed(acc)
+    acc = _get(svc, account_id)
+    release = False
     if body.label is not None:
         acc.label = body.label
     if body.enabled is not None:
+        release = acc.enabled and not body.enabled
         acc.enabled = body.enabled
-    if body.priority is not None:
-        acc.priority = body.priority
-    if cookies is not None:
+    if body.cookies is not None:
+        cookies = {k: v for k, v in body.cookies.items() if v}
+        # Open tabs still carry the old cookies: let new ones load the fresh set.
+        release = release or cookies != acc.cookies
         acc.cookies = cookies
-        acc.cookie_expires = {k: v for k, v in expires.items() if k in cookies}
         # Fresh cookies give an invalid account another chance.
         acc.status = AccountStatus.ACTIVE
         acc.last_error = None
     if body.cookie_expires is not None:
         acc.cookie_expires = body.cookie_expires
     await svc.pool.upsert(acc)
-    if cookies is not None:
-        # Open tabs still hold the old cookies; the same retirement as for a new route.
-        await svc.driver.proxy_changed(acc)
-        if forget := getattr(svc.driver, "forget_quota", None):
-            forget(acc.id)
+    if release:
+        await svc.driver.release_account(acc.id)
     return {"account": acc.public()}
 
 
@@ -296,6 +177,8 @@ async def delete_account(account_id: str, svc: Annotated[Services, Depends(get_s
     if not await svc.pool.remove(account_id):
         message = f"account '{account_id}' not found"
         raise NotFound(message)
+    # Without this the account's tabs, browser context and warm-up task outlive it.
+    await svc.driver.release_account(account_id)
     return {"deleted": account_id}
 
 
@@ -315,112 +198,6 @@ async def renew(account_id: str, svc: Annotated[Services, Depends(get_services)]
     return await renew_account(svc.pool, svc.driver, account_id)
 
 
-_TEST_VIDEO_PROMPT = "A small blue ceramic cup on a wooden table, steam rising gently. No speech, no text."
-
-
-@router.post("/accounts/{account_id}/test-video")
-async def test_video(account_id: str, request: Request,
-                     svc: Annotated[Services, Depends(get_services)]) -> dict[str, Any]:
-    """Make a real 3-second video on this account (it spends quota). Runs as a
-    background task, listed with the other tasks."""
-    acc = _get(svc, account_id)
-
-    async def clear_blocks() -> None:
-        # Video generation succeeded: clear any stale VM-wake video block/failure flag.
-        changed = False
-        if acc.meta.get("vm_wake_ok") is False:
-            acc.meta["vm_wake_ok"] = None
-            changed = True
-        if acc.meta.pop("wake_blocked_until", None) is not None:
-            changed = True
-        raw_blocks = acc.meta.get("kind_blocked_until")
-        if isinstance(raw_blocks, dict) and "video" in raw_blocks:
-            del raw_blocks["video"]
-            changed = True
-        if changed:
-            await svc.pool.upsert(acc)
-
-    return await start_video_test(svc, request, acc, svc.gateway, resolve_model(None, "video").id, clear_blocks)
-
-
-async def start_video_test(svc: Services, request: Request, acc: Account, gateway: Gateway, model: str,
-                           on_success: Callable[[], Awaitable[None]] | None = None) -> dict[str, Any]:
-    if any(not t.finished and t.request.get("test_account_id") == acc.id for t in svc.tasks.list(500)):
-        message = "a video test is already running for this account"
-        raise Conflict(message)
-    base = public_base(request)
-    prompt_tokens = max(1, len(_TEST_VIDEO_PROMPT) // 4)
-    completion_tokens = 2500 * 3
-    total_tokens = prompt_tokens + completion_tokens
-    job_id_holder: list[str] = []
-
-    async def runner(progress: ProgressCallback) -> dict[str, Any]:
-        job_id = job_id_holder[0]
-
-        def on_prog(pct: int) -> None:
-            progress(pct)
-            svc.events.update_job(job_id, stage="generating", progress=pct)
-
-        req = VideoRequest(prompt=_TEST_VIDEO_PROMPT, model=model, size="9:16", duration=3,
-                           timeout=svc.settings.video_timeout, on_progress=on_prog)
-        tok = current_job_id.set(job_id)
-        try:
-            result = await gateway.generate_video_on(acc.id, req)
-            if on_success:
-                await on_success()
-            name = await asyncio.to_thread(svc.media.save, result.data, result.mime, prefix="vid")
-            media_url = f"{base}/v1/media/{name}"
-            svc.events.finish_job(
-                job_id,
-                status="succeeded",
-                media_url=media_url,
-                media_mime=result.mime,
-                total_tokens=total_tokens,
-            )
-            return {"url": media_url, "mime": result.mime}
-        except BaseException as exc:
-            svc.events.finish_job(
-                job_id,
-                status="failed",
-                error=str(exc) or type(exc).__name__,
-            )
-            raise
-        finally:
-            current_job_id.reset(tok)
-
-    meta: dict[str, Any] = {"model": model, "prompt": f"[Test 3s] {acc.label or acc.id}",
-                            "duration": 3, "test_account_id": acc.id}
-    task = svc.tasks.submit("video", meta, runner)
-    job_id_holder.append(task.id)
-    svc.events.start_job(
-        task.id,
-        kind="video",
-        model=model,
-        prompt=meta["prompt"][:140],
-        key_name="admin",
-        account_id=acc.id,
-        account_label=acc.label or acc.id,
-    )
-    await svc.requests.add({
-        "ts": task.created_at,
-        "method": "POST",
-        "path": request.url.path,
-        "model": model,
-        "key_id": "admin",
-        "key_name": "admin",
-        "account_id": acc.id,
-        "status_code": 200,
-        "latency_ms": 0,
-        "stream": 0,
-        "poll": 0,
-        "task_id": task.id,
-        "prompt_tokens": prompt_tokens,
-        "completion_tokens": completion_tokens,
-        "total_tokens": total_tokens,
-    })
-    return {"task_id": task.id}
-
-
 @router.get("/accounts/{account_id}/quota")
 async def account_quota(account_id: str,
                         svc: Annotated[Services, Depends(get_services)],
@@ -433,80 +210,12 @@ async def account_quota(account_id: str,
     implement ``MuseDriver.quota`` raise ``FeatureNotImplemented`` (HTTP 501).
     """
     acc = _get(svc, account_id)
-    async with svc.pool.reserve_renewal(acc, automatic=False) as allowed:
-        if not allowed:
-            raise Conflict("Account busy; read quota when it is idle.")
-        epoch = svc.pool.readiness(acc).epoch
-        forget = getattr(svc.driver, "forget_quota", None)
-        if refresh and forget:
-            forget(acc.id)
-        snapshot = await svc.driver.quota(acc.model_copy(deep=True))
-        if svc.pool.get(acc.id) is not acc or svc.pool.readiness(acc).epoch is not epoch:
-            if forget:
-                forget(acc.id)
-            raise Conflict("Account session changed during quota read.")
-        acc.meta["quota"] = {"checked_at": time.time(), **snapshot}
-        pct = snapshot.get("weekly_used_pct")
-        if isinstance(pct, (int, float)):
-            now = time.time()
-            if pct >= 100:
-                reset_ts = parse_reset_timestamp(str(snapshot.get("resets_at") or ""), now=now)
-                acc.status = AccountStatus.COOLING
-                acc.cooldown_until = max(acc.cooldown_until, reset_ts or (now + DEFAULT_WEEKLY_COOLDOWN_S))
-                resets_note = f" (đặt lại: {snapshot['resets_at']})" if snapshot.get("resets_at") else ""
-                acc.last_error = f"Tài khoản Muse AI đã đạt giới hạn tuần (100%){resets_note}."
-            elif (acc.status == AccountStatus.COOLING
-                  and any(k in (acc.last_error or "").lower() for k in ("quota", "giới hạn", "hạn mức", "limit"))):
-                acc.status = AccountStatus.ACTIVE
-                acc.cooldown_until = 0.0
-                acc.last_error = None
-        await svc.pool.persist()
-        return {"account_id": acc.id, "quota": acc.meta["quota"]}
-
-
-# ---- 1-click browser login ----
-class BrowserLoginStart(BaseModel):
-    label: str = Field(default="", max_length=100)
-    account_id: str = ""
-    proxy_id: str = ""
-
-
-@router.post("/login-browser")
-async def start_browser_login(
-    body: BrowserLoginStart,
-    svc: Annotated[Services, Depends(get_services)],
-) -> dict[str, Any]:
-    job = await svc.browser_login.start(
-        label=body.label.strip(),
-        account_id=body.account_id.strip(),
-        proxy_id=body.proxy_id.strip(),
-    )
-    return {"job": job.public()}
-
-
-@router.get("/login-browser/{job_id}")
-async def get_browser_login(
-    job_id: str,
-    svc: Annotated[Services, Depends(get_services)],
-) -> dict[str, Any]:
-    job = svc.browser_login.get(job_id)
-    if job is None:
-        message = f"login job '{job_id}' not found"
-        raise NotFound(message)
-    return {"job": job.public()}
-
-
-@router.delete("/login-browser/{job_id}")
-async def cancel_browser_login(
-    job_id: str,
-    svc: Annotated[Services, Depends(get_services)],
-) -> dict[str, Any]:
-    job = svc.browser_login.get(job_id)
-    if job is None:
-        message = f"login job '{job_id}' not found"
-        raise NotFound(message)
-    await svc.browser_login.cancel(job_id)
-    return {"job": job.public()}
+    if refresh and (forget := getattr(svc.driver, "forget_quota", None)):
+        forget(acc.id)
+    snapshot = await svc.driver.quota(acc)
+    acc.meta["quota"] = {"checked_at": time.time(), **snapshot}
+    await svc.pool.upsert(acc)
+    return {"account_id": acc.id, "quota": acc.meta["quota"]}
 
 
 @router.get("/extension.zip")
@@ -529,202 +238,15 @@ async def extension_zip() -> Response:
         "Content-Disposition": 'attachment; filename="muse2api-extension.zip"'})
 
 
-@router.get("/resources")
-async def resource_status(svc: Annotated[Services, Depends(get_services)]) -> dict[str, Any]:
-    snapshot = svc.resources.snapshot()
-    snapshot["settings"]["idle_seconds"] = svc.settings.tab_idle_timeout
-    return snapshot
-
-
-@router.put("/resources")
-async def configure_resources(body: dict[str, Any], svc: Annotated[Services, Depends(get_services)]) -> dict[str, Any]:
-    try:
-        snapshot = svc.resources.configure(body)
-    except ValueError as exc:
-        raise InvalidRequest(str(exc)) from exc
-    svc.settings.tab_idle_timeout = svc.resources.effective_idle_seconds
-    if svc.settings.max_open_tabs > 0 and svc.settings.max_open_tabs < svc.resources.effective_max_concurrent + 4:
-        svc.settings.max_open_tabs = svc.resources.effective_max_concurrent + 4
-    return snapshot
-
-
-@router.post("/resources/cleanup")
-async def cleanup_media(svc: Annotated[Services, Depends(get_services)]) -> dict[str, int]:
-    removed = await asyncio.to_thread(svc.media.prune, svc.settings.media_retention_days * 86400)
-    return {"removed": removed}
-
-
 @router.get("/tasks")
 async def list_tasks(svc: Annotated[Services, Depends(get_services)],
                      limit: int = 100) -> dict[str, Any]:
-    # Credential scope and request binding are internal replay barriers, not UI data.
-    return {"data": [t.model_dump(mode="json", exclude={
-        "execution": True, "request": {"scope", "signature", "input_manifest"},
-    }) for t in svc.tasks.list(limit)]}
-
-
-@router.delete("/tasks")
-async def clear_tasks(svc: Annotated[Services, Depends(get_services)],
-                      *, failed_only: bool = False) -> dict[str, Any]:
-    return {"deleted": svc.tasks.clear(failed_only=failed_only)}
+    return {"data": [t.model_dump(mode="json") for t in svc.tasks.list(limit)]}
 
 
 @router.post("/tasks/{task_id}/cancel")
 async def cancel_task(task_id: str, svc: Annotated[Services, Depends(get_services)]) -> dict[str, Any]:
     return {"cancelled": await svc.tasks.cancel(task_id)}
-
-
-# ---- proxies ----
-def _users(svc: Services, proxy_id: str) -> list[Account]:
-    return [a for a in svc.pool.all() if a.proxy_id == proxy_id]
-
-
-def _proxy_view(svc: Services, entry: ProxyEntry) -> dict[str, Any]:
-    return {**entry.public(), "accounts": [a.id for a in _users(svc, entry.id)]}
-
-
-@router.get("/proxies")
-async def list_proxies(svc: Annotated[Services, Depends(get_services)]) -> dict[str, Any]:
-    return {"data": [_proxy_view(svc, e) for e in svc.proxies.all()]}
-
-
-@router.post("/proxies")
-async def create_proxies(body: ProxyCreate,
-                         svc: Annotated[Services, Depends(get_services)]) -> dict[str, Any]:
-    """Add one proxy, or one per line of ``text``; a bad line does not stop the rest."""
-    if body.url.strip():
-        lines = [(0, body.name, body.url)]
-    else:
-        lines = []
-        for number, line in enumerate(body.text.splitlines(), start=1):
-            line = line.strip()
-            if line and not line.startswith("#"):
-                name, bar, url = line.rpartition(" | ")
-                lines.append((number, name if bar else "", url.strip()))
-    if not lines:
-        message = "give a proxy address in 'url', or one per line in 'text'"
-        raise InvalidRequest(message)
-    added: list[dict[str, Any]] = []
-    errors: list[dict[str, Any]] = []
-    async with svc.proxies.lock:
-        for number, name, url in lines:
-            try:
-                added.append(_proxy_view(svc, svc.proxies.add(url, name[:100])))
-            except ProxyConfigError as e:
-                errors.append({"line": number, "error": str(e)})
-    if body.url.strip() and errors:
-        raise InvalidRequest(errors[0]["error"])
-    return {"data": added, "errors": errors}
-
-
-@router.post("/proxies/test-url")
-async def check_proxy_address(body: ProxyTest) -> dict[str, Any]:
-    """Test an address before saving it (calls api.ipify.org through it)."""
-    try:
-        return await probe_proxy(body.url)
-    except ProxyConfigError as e:
-        raise InvalidRequest(str(e)) from None
-
-
-@router.patch("/proxies/{proxy_id}")
-async def update_proxy(proxy_id: str, body: ProxyUpdate,
-                       svc: Annotated[Services, Depends(get_services)]) -> dict[str, Any]:
-    async with svc.proxies.lock:
-        before = svc.proxies.get(proxy_id).url
-        try:
-            entry = svc.proxies.update(proxy_id, name=body.name, url=body.url)
-        except ProxyConfigError as e:
-            raise InvalidRequest(str(e)) from None
-    if entry.url != before:
-        for acc in _users(svc, proxy_id):
-            await svc.driver.proxy_changed(acc)
-    return {"proxy": _proxy_view(svc, entry)}
-
-
-@router.delete("/proxies/{proxy_id}")
-async def delete_proxy(proxy_id: str,
-                       svc: Annotated[Services, Depends(get_services)]) -> dict[str, Any]:
-    async with svc.proxies.lock:
-        svc.proxies.get(proxy_id)
-        if users := _users(svc, proxy_id):
-            names = ", ".join(a.label or a.id for a in users)
-            message = (f"proxy is used by: {names}. Give those accounts another proxy "
-                       "or remove it from them first")
-            raise Conflict(message)
-        svc.proxies.delete(proxy_id)
-    return {"deleted": proxy_id}
-
-
-class ProxyAutoAssign(BaseModel):
-    only_unassigned: bool = False
-
-
-@router.post("/proxies/auto-assign")
-async def auto_assign_proxies(
-    svc: Annotated[Services, Depends(get_services)],
-    body: ProxyAutoAssign | None = None,
-) -> dict[str, Any]:
-    """Evenly distribute accounts across all healthy proxies."""
-    only_unassigned = body.only_unassigned if body else False
-    changed: list[Account] = []
-    async with svc.proxies.lock:
-        candidates = _healthy_proxies(svc)
-        if not candidates:
-            message = "không có proxy nào khả dụng để tự chia (hãy thêm hoặc test proxy trước)"
-            raise InvalidRequest(message)
-        accounts = svc.pool.all()
-        counts: dict[str, int] = {p.id: 0 for p in candidates}
-        if only_unassigned:
-            for a in accounts:
-                if a.proxy_id in counts:
-                    counts[a.proxy_id] += 1
-        for acc in accounts:
-            if only_unassigned and acc.proxy_id in counts:
-                continue
-            target = min(candidates, key=lambda p: counts[p.id])
-            counts[target.id] += 1
-            if acc.proxy_id != target.id:
-                acc.proxy_id = target.id
-                await svc.pool.upsert(acc)
-                changed.append(acc)
-        distribution = {
-            (p.name or p.id): counts[p.id] for p in candidates if counts[p.id] > 0
-        }
-    for acc in changed:
-        await svc.driver.proxy_changed(acc)
-    return {
-        "assigned": len(changed),
-        "total_accounts": len(svc.pool.all()),
-        "proxies_used": len(distribution),
-        "distribution": distribution,
-    }
-
-
-@router.post("/proxies/{proxy_id}/test")
-async def check_proxy(proxy_id: str,
-                      svc: Annotated[Services, Depends(get_services)]) -> dict[str, Any]:
-    """Fetch the exit IP through the proxy (calls api.ipify.org)."""
-    url = svc.proxies.get(proxy_id).url
-    result = await probe_proxy(url)
-    async with svc.proxies.lock:
-        svc.proxies.record_test(proxy_id, url, result)
-    return result
-
-
-# ---- admin key ----
-class AdminKeyUpdate(BaseModel):
-    new_key: str = Field(..., min_length=6, max_length=256)
-
-
-@router.put("/admin-key")
-async def update_admin_key(body: AdminKeyUpdate,
-                           svc: Annotated[Services, Depends(get_services)]) -> dict[str, Any]:
-    """Change the admin key immediately and persist it to data/admin_key."""
-    try:
-        svc.settings.save_admin_key(body.new_key)
-    except ValueError as exc:
-        raise InvalidRequest(str(exc)) from None
-    return {"ok": True}
 
 
 # ---- client API keys ----
@@ -765,7 +287,7 @@ async def key_usage(svc: Annotated[Services, Depends(get_services)]) -> dict[str
 
 @router.post("/keys")
 async def create_key(body: KeyCreate, svc: Annotated[Services, Depends(get_services)]) -> dict[str, Any]:
-    key, plaintext = await svc.keys.create(body.name.strip(), body.note, gemini=body.gemini)
+    key, plaintext = await svc.keys.create(body.name.strip(), body.note)
     # The only time the plaintext key is ever returned.
     return {"key": key.public(), "api_key": plaintext}
 
@@ -779,8 +301,6 @@ async def update_key(key_id: str, body: KeyUpdate, svc: Annotated[Services, Depe
         key.note = body.note
     if body.revoked is not None:
         key.revoked = body.revoked
-    if body.gemini is not None:
-        key.gemini = body.gemini
     await svc.keys.save()
     return {"key": key.public()}
 
@@ -791,14 +311,6 @@ async def delete_key(key_id: str, svc: Annotated[Services, Depends(get_services)
         message = f"key '{key_id}' not found"
         raise NotFound(message)
     return {"deleted": key_id}
-
-
-# ---- error report ----
-@router.get("/errors")
-async def error_report(svc: Annotated[Services, Depends(get_services)],
-                       days: Annotated[float, Query(gt=0, le=90)] = 7) -> dict[str, Any]:
-    """Errors per account, newest first, with the times an account was hidden and reopened."""
-    return {"data": svc.errors.rows(time.time() - days * 86400)}
 
 
 # ---- request log ----
@@ -830,94 +342,3 @@ async def list_requests(
 async def stats(svc: Annotated[Services, Depends(get_services)],
                 window: Literal["1h", "24h", "7d"] = "24h") -> dict[str, Any]:
     return {"now": time.time(), **await svc.requests.stats(window)}
-
-
-# ---- licensing & OTA updates ----
-class LicenseActivate(BaseModel):
-    license_key: str = Field(..., min_length=1, max_length=256)
-
-
-@router.get("/license")
-async def get_license(svc: Annotated[Services, Depends(get_services)]) -> dict[str, Any]:
-    return svc.license.status()
-
-
-@router.post("/license/activate")
-async def activate_license(
-    body: LicenseActivate,
-    svc: Annotated[Services, Depends(get_services)],
-) -> dict[str, Any]:
-    return await svc.license.activate(body.license_key)
-
-
-@router.post("/license/refresh")
-async def refresh_license(svc: Annotated[Services, Depends(get_services)]) -> dict[str, Any]:
-    return await svc.license.verify_online()
-
-
-@router.get("/updates/check")
-async def check_updates(svc: Annotated[Services, Depends(get_services)]) -> dict[str, Any]:
-    return await svc.updater.check_update()
-
-
-@router.post("/updates/apply")
-async def apply_updates(svc: Annotated[Services, Depends(get_services)]) -> dict[str, Any]:
-    return await svc.updater.apply_update()
-
-
-# ---- real-time live monitor SSE ----
-def _extract_admin_token(request: Request, token: str | None) -> str:
-    auth = request.headers.get("authorization", "")
-    if auth.lower().startswith("bearer "):
-        return auth[7:].strip()
-    if xkey := request.headers.get("x-api-key", "").strip():
-        return xkey
-    return (token or "").strip()
-
-
-@events_router.get("/events")
-async def admin_events(
-    request: Request,
-    svc: Annotated[Services, Depends(get_services)],
-    token: str | None = None,
-) -> StreamingResponse:
-    """Real-time SSE feed of active jobs and recent swarm events."""
-    provided = _extract_admin_token(request, token)
-    expected = svc.settings.effective_admin_key
-    if not expected or not hmac.compare_digest(provided.encode(), expected.encode()):
-        raise Unauthorized("invalid or missing API key")
-
-    async def stream() -> AsyncIterator[bytes]:
-        snap = json.dumps(svc.events.snapshot(), ensure_ascii=False)
-        yield f"event: init\ndata: {snap}\n\n".encode()
-        sub = svc.events.subscribe()
-        try:
-            while True:
-                if await request.is_disconnected():
-                    break
-                try:
-                    ev = await asyncio.wait_for(anext(sub), timeout=15.0)
-                except TimeoutError:
-                    if await request.is_disconnected():
-                        break
-                    yield b": keepalive\n\n"
-                    continue
-                except StopAsyncIteration:
-                    break
-                data = json.dumps(ev, ensure_ascii=False)
-                yield f"event: update\ndata: {data}\n\n".encode()
-        except asyncio.CancelledError:
-            pass
-        finally:
-            with contextlib.suppress(Exception):
-                await sub.aclose()  # type: ignore[attr-defined]
-
-    return StreamingResponse(
-        stream(),
-        media_type="text/event-stream",
-        headers={
-            "Cache-Control": "no-cache",
-            "X-Accel-Buffering": "no",
-            "Connection": "keep-alive",
-        },
-    )

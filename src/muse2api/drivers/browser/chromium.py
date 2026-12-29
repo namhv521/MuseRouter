@@ -25,40 +25,29 @@ _CANDIDATES = (
     "google-chrome",
     "google-chrome-stable",
     "/usr/bin/chromium",
+    "chromium-headless-shell",
+    "/usr/lib/chromium/chromium-headless-shell",
     "/snap/bin/chromium",
     "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
 )
 
 
-def _windows_candidates() -> tuple[str, ...]:
-    if sys.platform != "win32":
-        return ()
-    roots = [
-        os.environ.get("PROGRAMFILES", r"C:\Program Files"),
-        os.environ.get("PROGRAMFILES(X86)", r"C:\Program Files (x86)"),
-        os.environ.get("LOCALAPPDATA", ""),
-    ]
-    relatives = (
-        r"Google\Chrome\Application\chrome.exe",
-        r"Chromium\Application\chrome.exe",
-        r"BraveSoftware\Brave-Browser\Application\brave.exe",
-        r"Microsoft\Edge\Application\msedge.exe",
-    )
-    out: list[str] = []
-    for rel in relatives:
-        for root in roots:
-            if root:
-                out.append(str(Path(root) / rel))
-    out.extend(("chrome.exe", "msedge.exe"))
-    return tuple(out)
-
-
 def find_chromium(configured: str = "") -> str:
-    for c in ((configured,) if configured else ()) + _CANDIDATES + _windows_candidates():
+    for c in ((configured,) if configured else ()) + _CANDIDATES:
         if c and (Path(c).is_file() or shutil.which(c)):
             return c
     message = "Chromium/Chrome not found; install it or set MUSE2API_CHROMIUM_PATH"
     raise FileNotFoundError(message)
+
+
+def host_resolver_rules(hosts: tuple[str, ...]) -> str:
+    """``--host-resolver-rules`` value that makes ``hosts`` and their subdomains unresolvable."""
+    return ", ".join(rule for h in hosts for rule in (f"MAP {h} ~NOTFOUND", f"MAP *.{h} ~NOTFOUND"))
+
+
+def blocked_url_patterns(hosts: tuple[str, ...]) -> list[str]:
+    """``Network.setBlockedURLs`` patterns for ``hosts`` and their subdomains."""
+    return [p for h in hosts for p in (f"*://{h}/*", f"*://*.{h}/*")]
 
 
 @dataclass(frozen=True)
@@ -95,10 +84,9 @@ def is_chrome_process(proc: ProcessInfo) -> bool:
     tokens = cmdline.split()
     exe = tokens[0].strip('"').replace("\\", "/").rsplit("/", 1)[-1] if tokens else ""
     return (exe in ("chrome", "chromium", "chrome.exe", "chromium.exe",
-                    "msedge.exe", "brave.exe",
-                    "google-chrome", "google-chrome-stable")
-            or "chrome.exe" in cmdline or "chromium.exe" in cmdline
-            or "msedge.exe" in cmdline)
+                    "google-chrome", "google-chrome-stable",
+                    "headless_shell", "chrome-headless-shell", "chromium-headless-shell")
+            or "chrome.exe" in cmdline or "chromium.exe" in cmdline)
 
 
 def profile_possible_holders(profile_dir: Path,
@@ -157,8 +145,7 @@ class ProcessScan:
 def _run_scan_command(argv: list[str], timeout: float = 15) -> tuple[str, str | None]:
     """Run an enumeration command; (stdout, error) — error is None on success."""
     try:
-        done = subprocess.run(argv, capture_output=True, text=True, encoding="utf-8",
-                              errors="replace", timeout=timeout)
+        done = subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired:
         return "", f"{argv[0]} process scan timed out after {timeout:g}s"
     except OSError as exc:
@@ -174,8 +161,7 @@ def scan_processes(platform: str | None = None) -> ProcessScan:
     """Snapshot running processes, reporting scan failure instead of hiding it."""
     platform = platform or sys.platform
     if platform == "win32":
-        script = ("[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); "
-                  "Get-CimInstance Win32_Process | "
+        script = ("Get-CimInstance Win32_Process | "
                   "ForEach-Object { \"$($_.ProcessId)`t$($_.CommandLine)\" }")
         stdout, error = _run_scan_command(
             ["powershell", "-NoProfile", "-NonInteractive", "-Command", script])
@@ -305,8 +291,11 @@ def _manual_holder_steps(profile_dir: Path, platform: str | None = None) -> str:
 
 class ChromiumProcess:
     def __init__(self, executable: str, port: int, profile_dir: Path, *,
-                 headless: bool = True, proxy: str = "", data_dir: Path | None = None):
+                 headless: bool = True, proxy: str = "", data_dir: Path | None = None,
+                 block_hosts: tuple[str, ...] = (), site_isolation: bool = True):
         self.executable = executable
+        self.block_hosts = block_hosts
+        self.site_isolation = site_isolation
         self.port = port
         self.profile_dir = profile_dir
         self.headless = headless
@@ -343,16 +332,26 @@ class ChromiumProcess:
             "--disable-dev-shm-usage",
             "--disable-background-networking",
             "--autoplay-policy=no-user-gesture-required",
-            # No UDP outside the proxy, so WebRTC cannot show the machine's own IP.
-            "--webrtc-ip-handling-policy=disable_non_proxied_udp",
             "--window-size=1440,2200",
             "about:blank",
         ]
         if self.proxy:
             args.insert(1, f"--proxy-server={self.proxy}")
+        if self.block_hosts:
+            # Resolve blocked hosts (and their subdomains) to nothing, for every frame
+            # and worker. Chromium skips these rules for requests sent through a proxy,
+            # so tabs also block the same hosts with Network.setBlockedURLs.
+            args.insert(1, f"--host-resolver-rules={host_resolver_rules(self.block_hosts)}")
+        if not self.site_isolation:
+            args[1:1] = ["--disable-site-isolation-trials",
+                         "--disable-features=IsolateOrigins,site-per-process"]
         if self.headless:
             args[1:1] = ["--headless=new", "--disable-gpu"]
-        if hasattr(os, "geteuid") and os.geteuid() == 0:
+        # Root never gets a sandbox; a non-root container user additionally needs
+        # MUSE2API_CHROMIUM_NO_SANDBOX=1 when the image lacks the setuid
+        # chromium-sandbox helper (Debian's plain `chromium` package does).
+        if (hasattr(os, "geteuid") and os.geteuid() == 0) or os.environ.get(
+                "MUSE2API_CHROMIUM_NO_SANDBOX", "").strip().lower() in ("1", "true", "yes"):
             args.insert(1, "--no-sandbox")
         return args
 
@@ -402,6 +401,10 @@ class ChromiumProcess:
 
     async def start(self) -> str:
         """Start (or attach to an already running) Chromium; return the browser ws URL."""
+        if not self.headless and "headless" in Path(self.executable).name:
+            message = (f"{self.executable} cannot open a window; set MUSE2API_HEADLESS=true "
+                       "or point MUSE2API_CHROMIUM_PATH at a full Chromium")
+            raise RuntimeError(message)
         if url := await self.browser_ws_url():
             log.info("attached to existing Chromium on port %s", self.port)
             return url
@@ -480,7 +483,7 @@ class ChromiumProcess:
             self.proc.terminate()
             try:
                 await asyncio.wait_for(self.proc.wait(), 10)
-            except TimeoutError:
+            except asyncio.TimeoutError:
                 self.proc.kill()
         self.proc = None
         if self._log_handle:

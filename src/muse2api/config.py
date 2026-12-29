@@ -13,6 +13,16 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 DriverName = Literal["mock", "browser", "http"]
 PoolStrategyName = Literal["round_robin", "lru", "affinity"]
 
+# Ad/analytics pixels and payment telemetry a muse.ai page embeds; none is needed to chat.
+DEFAULT_BLOCK_HOSTS = ",".join((
+    "fbthirdpartypixel.com", "connect.facebook.net", "facebook.com",
+    "googletagmanager.com", "google-analytics.com", "doubleclick.net",
+    "googleadservices.com", "googlesyndication.com",
+    "analytics.tiktok.com", "snap.licdn.com", "px.ads.linkedin.com", "bat.bing.com",
+    "static.ads-twitter.com", "ads-twitter.com", "redditstatic.com", "sc-static.net",
+    "stripe.network", "js.stripe.com",
+))
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
@@ -45,34 +55,10 @@ class Settings(BaseSettings):
         default=14, description="Days generated media files are kept in data/media. "
         "0 disables automatic cleanup.",
     )
-    sample_video_reuse_enabled: bool = Field(
-        default=False,
-        description="Enable reference_video_ids reuse on /v1/media/preflight and /v1/videos (default OFF).",
-    )
-    sample_video_ttl_seconds: int = Field(
-        default=7 * 86400,
-        description="Default TTL in seconds for admin-managed sample videos.",
-    )
 
     # --- upstream driver ---
     driver: DriverName = "mock"
     site_url: str = "https://muse.ai"
-
-    # --- Gemini web (chat models gemini-web*, admin key only), next to the driver above ---
-    gemini_enabled: bool = False
-    gemini_browser_path: str = Field(
-        default="", description="Browser for Gemini profiles. Empty: Brave, else Chrome/Chromium.",
-    )
-    gemini_profiles_dir: Path = Field(
-        default=Path(), description="Signed-in browser profiles. Empty: data/gemini-profiles.",
-    )
-    gemini_cdp_port: int = Field(
-        default=19310, description="First DevTools port; each further Gemini account takes the next.",
-    )
-    gemini_max_tabs: int = Field(
-        default=1, description="Parallel chats per Gemini account; further requests queue. "
-        "Above 1, some messages were left without a reply in testing.",
-    )
 
     # browser driver
     chromium_path: str = ""
@@ -83,24 +69,43 @@ class Settings(BaseSettings):
         description="Proxy for the browser only, e.g. socks5://127.0.0.1:10808 or http://10.144.1.10:8080. "
         "Python's own calls (session renewal) follow http_proxy/https_proxy instead.",
     )
+    browser_block_hosts: str = Field(
+        default=DEFAULT_BLOCK_HOSTS,
+        description="Comma-separated hosts the browser never loads (subdomains included). "
+        "muse.ai pages pull in a dozen ad/analytics pixel iframes and payment telemetry, "
+        "each a separate renderer process per tab; blocking them saves memory and CPU. "
+        "Empty disables.",
+    )
+    browser_site_isolation: bool = Field(
+        default=True,
+        description="Chromium site isolation. False runs a tab's cross-site iframes in the "
+        "tab's own renderer instead of one process each, saving memory; the browser only "
+        "ever visits muse.ai.",
+    )
     browser_profile_dir: Path | None = None
     page_ready_timeout: float = 45.0
     warm_threads: int = Field(
-        default=0,
+        default=2,
         description="Pre-started muse.ai threads kept per account. A new thread takes muse.ai "
         "20-40s to answer its first message, a started one about 5s, so a chat that opens a new "
         "thread goes into a warm one instead. Each costs one extra short message of quota. "
-        "Opt in explicitly; requires MUSE2API_ACCOUNT_MAX_CONCURRENCY of at least 2. "
-        "Leave at 0 for no-submit readiness checks.",
+        "Needs MUSE2API_ACCOUNT_MAX_CONCURRENCY of at least 2; 0 disables.",
     )
     warm_prompt: str = Field(default="Hi", description="Message that starts a warm thread.")
-    tab_idle_timeout: float = Field(
-        default=300.0,
-        description="Seconds an idle browser tab is kept open before closing to save RAM/CPU; 0 disables.",
+
+    # --- chat prompt overflow ---
+    overflow_threshold_chars: int = Field(
+        default=350_000,
+        ge=0,
+        description="Prompt character count above which older turns (or an oversized final turn) "
+        "are offloaded into attached .txt files instead of being stuffed into the muse.ai chat "
+        "input box (which rejects ~700k+ chars). 0 disables.",
     )
-    max_open_tabs: int = Field(
-        default=10,
-        description="Maximum total open browser tabs across all accounts; oldest idle tab is evicted when reached. 0 = unlimited.",
+    overflow_keep_recent_chars: int = Field(
+        default=120_000,
+        ge=0,
+        description="Inline character budget reserved for the newest turns when prompt overflow "
+        "offloads earlier history to conversation_history.txt.",
     )
 
     # --- timeouts (seconds) ---
@@ -113,6 +118,17 @@ class Settings(BaseSettings):
     )
     image_timeout: float = 240.0
     video_timeout: float = 600.0
+    image_fullres: bool = Field(
+        default=True,
+        description="Open the lightbox viewer after an image generation and fetch the original "
+        "(e.g. 3840x2160) instead of the ~500px preview shown in the chat bubble. "
+        "Falls back to the preview when the viewer shows nothing bigger.",
+    )
+    image_fullres_wait: float = Field(
+        default=8.0,
+        description="Seconds to wait for the original to load inside the viewer before "
+        "falling back to the preview.",
+    )
 
     # --- account pool ---
     pool_strategy: PoolStrategyName = "affinity"
@@ -132,20 +148,6 @@ class Settings(BaseSettings):
     keepalive_enabled: bool = True
     keepalive_interval: float = 600
 
-    # --- licensing & updates ---
-    license_url: str = Field(
-        default="https://htmediakey.click",
-        description="License and OTA update gateway base URL.",
-    )
-    license_key: str = Field(
-        default="",
-        description="MuseRouter license key (MSR-XXXX-XXXX). Also stored in data/license.json.",
-    )
-    license_enforce: bool = Field(
-        default=True,
-        description="Require an active license for /v1/* when not running the mock driver.",
-    )
-
     @field_validator("browser_profile_dir", mode="before")
     @classmethod
     def _blank_profile_dir_is_unset(cls, value: object) -> object:
@@ -156,16 +158,22 @@ class Settings(BaseSettings):
         return value
 
     @property
+    def block_hosts(self) -> tuple[str, ...]:
+        """``browser_block_hosts`` as clean, de-duplicated host names."""
+        seen: dict[str, None] = {}
+        for raw in self.browser_block_hosts.split(","):
+            host = raw.strip().lower().lstrip("*.").strip(".")
+            if host:
+                seen[host] = None
+        return tuple(seen)
+
+    @property
     def media_dir(self) -> Path:
         return self.data_dir / "media"
 
     @property
     def accounts_file(self) -> Path:
         return self.data_dir / "accounts.json"
-
-    @property
-    def proxies_file(self) -> Path:
-        return self.data_dir / "proxies.json"
 
     @property
     def tasks_file(self) -> Path:
@@ -176,10 +184,6 @@ class Settings(BaseSettings):
         return self.data_dir / "api_key"
 
     @property
-    def admin_key_file(self) -> Path:
-        return self.data_dir / "admin_key"
-
-    @property
     def keys_file(self) -> Path:
         return self.data_dir / "keys.json"
 
@@ -188,14 +192,8 @@ class Settings(BaseSettings):
         return self.data_dir / "requests.db"
 
     @property
-    def license_file(self) -> Path:
-        return self.data_dir / "license.json"
-
-    @property
     def profile_dir(self) -> Path:
-        # Absolute: Chrome on Windows treats a relative --user-data-dir as its default
-        # profile, and then never opens the DevTools port.
-        return (self.browser_profile_dir or (self.data_dir / "browser-profile")).resolve()
+        return self.browser_profile_dir or (self.data_dir / "browser-profile")
 
     def ensure_dirs(self) -> None:
         for d in (self.data_dir, self.media_dir):
@@ -216,27 +214,6 @@ class Settings(BaseSettings):
         self.key_file.chmod(0o600)
         self.api_key = key
         return key
-
-    def resolve_admin_key(self) -> str:
-        """Load persisted admin key from ``data/admin_key`` if present."""
-        if self.admin_key_file.is_file():
-            stored = self.admin_key_file.read_text(encoding="utf-8").strip()
-            if stored:
-                self.admin_key = stored
-                return stored
-        return self.effective_admin_key
-
-    def save_admin_key(self, new_key: str) -> str:
-        """Persist a new admin key to ``data/admin_key`` and activate it immediately."""
-        cleaned = new_key.strip()
-        if len(cleaned) < 6 or any(c.isspace() for c in cleaned):
-            message = "admin key must be at least 6 characters with no spaces"
-            raise ValueError(message)
-        self.ensure_dirs()
-        self.admin_key_file.write_text(cleaned + "\n", encoding="utf-8")
-        self.admin_key_file.chmod(0o600)
-        self.admin_key = cleaned
-        return cleaned
 
     @property
     def effective_admin_key(self) -> str:

@@ -30,15 +30,15 @@ from ...core.prompt import FlatPrompt, flatten_messages, message_turns
 from ...drivers.base import ChatRequest, InputImage
 from ...errors import InvalidRequest, Muse2APIError
 from ...services.container import Services
-from ...services.events import current_job_id
-from ..deps import chat_gateway, conversation_key, get_services, require_api_key
+from ..deps import conversation_key, get_services, require_api_key
 
 log = logging.getLogger(__name__)
 router = APIRouter(tags=["responses"], dependencies=[Depends(require_api_key)])
 
 
-def _approx_tokens(text: str) -> int:
-    return max(1, len(text) // 4)
+def _approx_tokens(text_or_chars: str | int) -> int:
+    n = text_or_chars if isinstance(text_or_chars, int) else len(text_or_chars)
+    return max(1, n // 4)
 
 
 def _sse(payload: dict[str, Any] | str) -> bytes:
@@ -105,14 +105,14 @@ def _message_item(msg_id: str, text: str) -> dict[str, Any]:
             "content": [{"type": "output_text", "annotations": [], "text": text}]}
 
 
-def _usage(input_text: str, output_text: str) -> dict[str, Any]:
+def _usage(input_text: str | int, output_text: str) -> dict[str, Any]:
     i, o = _approx_tokens(input_text), _approx_tokens(output_text)
     return {"input_tokens": i, "output_tokens": o, "total_tokens": i + o,
             "input_tokens_details": {"cached_tokens": 0},
             "output_tokens_details": {"reasoning_tokens": 0}}
 
 
-def _response_object(ids: _ResponseIds, text: str, input_text: str,
+def _response_object(ids: _ResponseIds, text: str, input_text: str | int,
                      *, status: str = "completed") -> dict[str, Any]:
     return {"id": ids.resp_id, "object": "response", "created_at": ids.created,
             "model": ids.model_name, "status": status,
@@ -152,8 +152,6 @@ class _RespStreamCtx:
     cancel: asyncio.Event
     ids: _ResponseIds
     flat: FlatPrompt
-    request: Request
-    job_id: str
 
 
 async def _response_events(
@@ -163,18 +161,17 @@ async def _response_events(
     ids = ctx.ids
     msg_id = ids.msg_id
     seq = 0
-    tok = current_job_id.set(ctx.job_id)
     try:
         if first is None:
             first, heartbeats = await _collect_first(stream, ctx.svc)
             for beat in heartbeats:
                 yield beat
         yield _sse({"type": "response.created", "sequence_number": seq,
-                    "response": _response_object(ids, "", ctx.flat.text,
+                    "response": _response_object(ids, "", ctx.flat.total_chars,
                                                  status="in_progress")})
         seq += 1
         yield _sse({"type": "response.in_progress", "sequence_number": seq,
-                    "response": _response_object(ids, "", ctx.flat.text,
+                    "response": _response_object(ids, "", ctx.flat.total_chars,
                                                  status="in_progress")})
         seq += 1
         yield _sse({"type": "response.output_item.added", "sequence_number": seq,
@@ -187,8 +184,6 @@ async def _response_events(
                     "part": {"type": "output_text", "text": "", "annotations": []}})
         seq += 1
         produced = first or ""
-        chunks = 0
-        last_emit = time.monotonic()
 
         def delta_event(delta: str) -> dict[str, Any]:
             return {"type": "response.output_text.delta", "sequence_number": seq,
@@ -196,40 +191,24 @@ async def _response_events(
                     "delta": delta, "logprobs": []}
 
         if produced:
-            ctx.svc.events.update_job(ctx.job_id, stage="streaming", preview=produced[:160])
             yield _sse(delta_event(produced))
             seq += 1
         async for delta in stream:
             produced += delta
-            chunks += 1
-            now = time.monotonic()
-            if chunks % 10 == 0 or (now - last_emit) >= 0.5:
-                last_emit = now
-                ctx.svc.events.update_job(ctx.job_id, stage="streaming", preview=produced[:160])
             yield _sse(delta_event(delta))
             seq += 1
         yield _sse({"type": "response.output_item.done", "sequence_number": seq,
                     "output_index": 0, "item": _message_item(msg_id, produced)})
         seq += 1
-        usage = _usage(ctx.flat.text, produced)
-        ctx.request.state.prompt_tokens = usage["input_tokens"]
-        ctx.request.state.completion_tokens = usage["output_tokens"]
-        ctx.request.state.total_tokens = usage["total_tokens"]
-        ctx.svc.events.finish_job(ctx.job_id, status="succeeded", total_tokens=usage["total_tokens"])
         yield _sse({"type": "response.completed", "sequence_number": seq,
-                    "response": _response_object(ids, produced, ctx.flat.text)})
+                    "response": _response_object(ids, produced, ctx.flat.total_chars)})
     except Muse2APIError as exc:
-        ctx.svc.events.finish_job(ctx.job_id, status="failed", error=exc.message)
         yield _sse(exc.to_body())
-    except Exception as exc:
+    except Exception:
         log.exception("responses stream crashed")
-        ctx.svc.events.finish_job(ctx.job_id, status="failed", error=str(exc) or type(exc).__name__)
         yield _sse({"error": {"message": "internal error", "type": "server_error"}})
     finally:
-        current_job_id.reset(tok)
         ctx.cancel.set()
-        if ctx.job_id in ctx.svc.events.active_jobs:
-            ctx.svc.events.finish_job(ctx.job_id, status="failed", error="client disconnected")
         await stream.aclose()  # type: ignore[attr-defined]  # upstream stream is an async generator
 
 
@@ -246,6 +225,10 @@ async def _build_response_chat(
 ) -> tuple[ChatRequest, asyncio.Event]:
     """Assemble the upstream ChatRequest plus a cancellation event."""
     images = [InputImage(*(await load_image_ref(ref))) for ref in flat.images]
+    images.extend(
+        InputImage(data=att.text.encode("utf-8"), mime="text/plain", filename=att.filename)
+        for att in flat.attachments
+    )
     cancel = asyncio.Event()
     req = ChatRequest(
         prompt=flat.text,
@@ -253,7 +236,7 @@ async def _build_response_chat(
         images=images,
         timeout=svc.settings.chat_timeout,
         first_token_timeout=svc.settings.first_token_timeout,
-        conversation_hint=conversation_key(request, body.user),
+        conversation_hint=None if flat.attachments else conversation_key(request, body.user),
         turns=message_turns(_to_messages(body)),
         cancel=cancel,
     )
@@ -261,7 +244,7 @@ async def _build_response_chat(
 
 
 def _non_streaming_response(text: str, ids: _ResponseIds, flat: FlatPrompt) -> dict[str, Any]:
-    return _response_object(ids, text, flat.text)
+    return _response_object(ids, text, flat.total_chars)
 
 
 @router.post("/v1/responses", response_model=None)
@@ -269,10 +252,13 @@ async def create_response(body: ResponseRequest, request: Request,
                           svc: Annotated[Services, Depends(get_services)]) -> dict[str, Any] | StreamingResponse:
     request.state.model = body.model  # logged even if it does not resolve
     spec = resolve_model(body.model, "chat")
-    gateway = chat_gateway(request, svc, spec.id)
     request.state.model = body.model or spec.id
-    flat = flatten_messages(_to_messages(body))
-    if not flat.text and not flat.images:
+    flat = flatten_messages(
+        _to_messages(body),
+        overflow_threshold_chars=svc.settings.overflow_threshold_chars,
+        overflow_keep_recent_chars=svc.settings.overflow_keep_recent_chars,
+    )
+    if not flat.text and not flat.images and not flat.attachments:
         message = "input contains no text or images"
         raise InvalidRequest(message)
 
@@ -284,39 +270,12 @@ async def create_response(body: ResponseRequest, request: Request,
         model_name=body.model or spec.id,
     )
 
-    key_name = getattr(request.state, "key_name", None) or "admin"
-    svc.events.start_job(
-        ids.resp_id,
-        kind="chat",
-        model=ids.model_name,
-        prompt=flat.text[:140],
-        key_name=key_name,
-    )
-
     if not body.stream:
         # The driver's final reply text itself, not a join of streamed deltas.
-        tok = current_job_id.set(ids.resp_id)
-        try:
-            text = await gateway.chat_complete(req)
-        except BaseException as exc:
-            svc.events.finish_job(
-                ids.resp_id,
-                status="failed",
-                error=str(exc) or type(exc).__name__,
-            )
-            raise
-        finally:
-            current_job_id.reset(tok)
-        usage = _usage(flat.text, text)
-        request.state.prompt_tokens = usage["input_tokens"]
-        request.state.completion_tokens = usage["output_tokens"]
-        request.state.total_tokens = usage["total_tokens"]
-        svc.events.finish_job(ids.resp_id, status="succeeded", total_tokens=usage["total_tokens"])
-        return _non_streaming_response(text, ids, flat)
+        return _non_streaming_response(await svc.gateway.chat_complete(req), ids, flat)
 
-    current_job_id.set(ids.resp_id)
-    stream = gateway.chat_stream(req)
-    ctx = _RespStreamCtx(svc, cancel, ids, flat, request, ids.resp_id)
+    stream = svc.gateway.chat_stream(req)
+    ctx = _RespStreamCtx(svc, cancel, ids, flat)
 
     def streaming(first: str | None) -> StreamingResponse:
         return StreamingResponse(
@@ -337,12 +296,5 @@ async def create_response(body: ResponseRequest, request: Request,
         first = await anext(stream)
     except StopAsyncIteration:
         first = ""
-    except BaseException as exc:
-        svc.events.finish_job(
-            ids.resp_id,
-            status="failed",
-            error=str(exc) or type(exc).__name__,
-        )
-        raise
 
     return streaming(first)

@@ -9,26 +9,15 @@ class Muse2APIError(Exception):
     status_code: int = 500
     error_type: str = "server_error"
     code: str = "internal_error"
-    acceptance: str | None = None
-    """``not_created`` once it is certain that nothing was made: the client may send again."""
 
-    def __init__(self, message: str = "", *, code: str | None = None,
-                 provider_code: str | None = None,
-                 cooldown_until: float | None = None) -> None:
+    def __init__(self, message: str = "", *, code: str | None = None) -> None:
         super().__init__(message or self.__class__.__name__)
         self.message = message or self.__class__.__name__
         if code:
             self.code = code
-        self.provider_code = provider_code
-        self.cooldown_until = cooldown_until
 
     def to_body(self) -> dict[str, Any]:
-        err: dict[str, Any] = {"message": self.message, "type": self.error_type, "code": self.code}
-        if self.provider_code:
-            err["providerCode"] = self.provider_code
-        if self.acceptance:
-            err["acceptance"] = self.acceptance
-        return {"error": err}
+        return {"error": {"message": self.message, "type": self.error_type, "code": self.code}}
 
 
 # --- client side ---
@@ -44,18 +33,6 @@ class Unauthorized(Muse2APIError):
     code = "invalid_api_key"
 
 
-class LicenseError(Muse2APIError):
-    status_code = 403
-    error_type = "license_error"
-    code = "license_required"
-
-
-class ModelForbidden(Muse2APIError):
-    status_code = 403
-    error_type = "permission_error"
-    code = "model_not_allowed"
-
-
 class NotFound(Muse2APIError):
     status_code = 404
     error_type = "invalid_request_error"
@@ -68,18 +45,6 @@ class FeatureNotImplemented(Muse2APIError):
     status_code = 501
     error_type = "not_implemented"
     code = "not_implemented"
-
-
-class Conflict(Muse2APIError):
-    status_code = 409
-    error_type = "invalid_request_error"
-    code = "conflict"
-
-
-class ProxyStoreError(Muse2APIError):
-    """``proxies.json`` cannot be read."""
-
-    code = "proxy_store_unreadable"
 
 
 # --- capacity ---
@@ -105,21 +70,11 @@ class UpstreamAuthError(UpstreamError):
     code = "upstream_auth_failed"
 
 
-class UpstreamProxyError(UpstreamError):
-    """The account's proxy cannot be used. The account cools down; its session is fine."""
-
-    code = "upstream_proxy_failed"
-
-
 class UpstreamQuotaError(UpstreamError):
     """The account ran out of quota; the account should cool down."""
 
     status_code = 429
     code = "upstream_quota_exhausted"
-    video_only = False
-    """Only video is used up; the account can still chat."""
-    image_only = False
-    """Only image creation is used up."""
 
 
 class UpstreamTimeout(UpstreamError):
@@ -132,17 +87,3 @@ class UpstreamRefused(UpstreamError):
 
     code = "upstream_refused"
     retryable = False
-
-
-class AccountUnavailable(Muse2APIError):
-    status_code = 503
-    code = "account_unavailable"
-
-    def __init__(self, *, category: str = "account") -> None:
-        super().__init__("No account has fresh positive Muse readiness; no request dispatched.")
-        self.category=category
-
-    def to_body(self) -> dict[str, Any]:
-        body = super().to_body()
-        body["error"].update(category=self.category, acceptance="not_created")
-        return body

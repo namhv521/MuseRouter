@@ -9,12 +9,24 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Python-3.11%2B-blue?logo=python" alt="Python" />
+  <img src="https://img.shields.io/badge/Python-3.10%2B-blue?logo=python" alt="Python" />
   <img src="https://img.shields.io/badge/FastAPI-async-009688?logo=fastapi" alt="FastAPI" />
   <img src="https://img.shields.io/badge/API-OpenAI%20Compatible-green" alt="OpenAI Compatible" />
   <img src="https://img.shields.io/badge/status-v0.1%20framework-orange" alt="Status" />
   <img src="https://img.shields.io/badge/License-MIT-lightgrey" alt="License" />
 </p>
+
+---
+
+[![muse2api × 模真真](docs/images/mozhenzhen-zh-3x1-muse2api.jpg)](https://mozhenzhen.com/go/muse2api)
+
+**合作推荐：买 AI 别花冤枉钱！怕买贵？怕假模型？怕买错套餐或被坑？花钱前先查【[模真真](https://mozhenzhen.com/go/muse2api)】**
+
+- **怕买贵或选错套餐？【比价 · 套餐】** 1,970+ 模型 · 49 万+ 报价，API 中转、包月 Coding 套餐按用量划算度与 163 地区官方订阅/礼品卡同台算清。
+- **怕买到掺假、降智模型？【验真 · 口碑】** 10,900+ 中转站 · 16.7 万+ 公开验真报告 + 画鹈鹕模型实测对比，看真实口碑、查套壳降智。
+- **怕买号踩坑或不知道怎么开？【买号 · 指南】** 2,500+ 号商 · 4.9 万+ 商品（成品号/代充/席位），看清价格质保，另附主流 AI 开通与使用指南。
+- **想找免费额度或让 AI 助手直接查？【羊毛 · MCP】** 每日更新官方免费额度与公益站合集，收录 6,700+ AI 软件（含 5,400+ 开源），开放免密钥 MCP & Skill 一键接入。
+- **对用户全部免费 · 自己不卖任何 AI 服务，排名与验真只看数据** 去查一查：[mozhenzhen.com](https://mozhenzhen.com/go/muse2api)
 
 ---
 
@@ -166,10 +178,37 @@ python -m muse2api        # 默认监听 http://127.0.0.1:18610
 
 ### Docker
 
+每次上游创建新的 Git tag 时，都会自动将多架构镜像发布到 GitHub Container Registry：
+
+- `ghcr.io/www222fff/muse2api:<tag>` 使用与 Git tag 完全一致的镜像标签（例如 `:1.0`）。
+- `ghcr.io/www222fff/muse2api:latest` 始终指向版本号最高的稳定数字标签。
+- 镜像支持 `linux/amd64` 和 `linux/arm64`。预发布版本也会按原始 tag 发布，但不会更新 `:latest`。
+
+如需匿名拉取，必须在 GHCR package 设置中将镜像包设为 **Public**。私有镜像包需要先执行 `docker login ghcr.io`。
+
 ```bash
 cp .env.example .env
+docker pull ghcr.io/www222fff/muse2api:latest
+docker run -d \
+  --name muse2api \
+  --restart unless-stopped \
+  --env-file .env \
+  -e MUSE2API_HOST=0.0.0.0 \
+  -p 18610:18610 \
+  --shm-size=1gb \
+  -v muse2api-data:/app/data \
+  ghcr.io/www222fff/muse2api:latest
+```
+
+如需固定使用某个版本，请将 `:latest` 替换为对应的上游 Git tag，例如 `ghcr.io/www222fff/muse2api:1.0`。命名 volume 会在替换容器时保留账号、API key 和生成的媒体文件。
+
+如需从源码构建：
+
+```bash
 docker compose up -d --build
 ```
+
+镜像以非 root 用户运行，而 Debian 的 `chromium` 包不带 setuid 沙箱助手，容器内的 Chromium 需要加 `--no-sandbox` 才能启动。启动前在 `.env` 里设置 `MUSE2API_CHROMIUM_NO_SANDBOX=1`；不设的话容器会反复重启，`data/chromium-output.log` 里能看到 `No usable sandbox!`。浏览器只访问 muse.ai，端口也只绑在 localhost，容器内不开沙箱损失很小。
 
 ### 用真实账号（浏览器 driver）
 
@@ -204,7 +243,7 @@ print(resp.choices[0].message.content)
 
 **多轮对话**
 
-对话默认无状态：每个请求都在 muse.ai 开一个新对话，并发送完整的 `messages` 历史，不同客户端不会接进同一个对话。传一个固定的 `user`，同一段对话就会留在同一个对话里，后续只发送新的用户消息，速度更快。这个标识按 API key 隔离，两把 key 传相同的 `user` 也不会混在一起。每个账号同时服务 `MUSE2API_ACCOUNT_MAX_CONCURRENCY` 段对话（默认 4），每段一个标签页；可选择预先开好 `MUSE2API_WARM_THREADS` 个对话（默认 0，关闭），新对话约 5 秒就能回复，而不是 20～40 秒。每个 muse.ai 账号只有一台云端虚拟机，同一账号上的多段对话会互相拖慢：实测一个账号一次一个请求约 5 秒，同时三个各约 20 秒，同时十个要 33～95 秒并有超时。给一个账号多开标签页没有用；10 人左右请准备 3 个以上账号，账号池会把请求分摊过去。
+对话默认无状态：每个请求都在 muse.ai 开一个新对话，并发送完整的 `messages` 历史，不同客户端不会接进同一个对话。传一个固定的 `user`，同一段对话就会留在同一个对话里，后续只发送新的用户消息，速度更快。这个标识按 API key 隔离，两把 key 传相同的 `user` 也不会混在一起。每个账号同时服务 `MUSE2API_ACCOUNT_MAX_CONCURRENCY` 段对话（默认 4），每段一个标签页；并预先开好 `MUSE2API_WARM_THREADS` 个对话（默认 2），新对话约 5 秒就能回复，而不是 20～40 秒。每个 muse.ai 账号只有一台云端虚拟机，同一账号上的多段对话会互相拖慢：实测一个账号一次一个请求约 5 秒，同时三个各约 20 秒，同时十个要 33～95 秒并有超时。给一个账号多开标签页没有用；10 人左右请准备 3 个以上账号，账号池会把请求分摊过去。
 
 **文生图**
 
@@ -213,6 +252,10 @@ curl http://localhost:18610/v1/images/generations \
   -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
   -d '{"prompt":"A cyberpunk street on a rainy night","size":"16:9","response_format":"url"}'
 ```
+
+**分辨率**
+
+muse.ai 把生成图以约 500px 的预览显示在对话里，完整尺寸的文件在点击预览后打开的查看器中。`MUSE2API_IMAGE_FULLRES=true`（默认）时，网关在每次生成后打开该查看器并返回原图——16:9 默认 2048x1152，prompt 里写明尺寸（如 `4K, 3840x2160`）则按要求的出。查看器在 `MUSE2API_IMAGE_FULLRES_WAIT` 秒内没有出现更大的图时，返回预览图。设为 `false` 恢复旧行为。`size` 参数只决定宽高比。
 
 **透明背景**
 
@@ -338,7 +381,9 @@ muse.ai 的会话 cookie 都是 httpOnly，页面脚本读不到；一个小小�
 | `MUSE2API_POOL_STRATEGY` | `lru` | 账号调度：`lru` / `round_robin` / `affinity` |
 | `MUSE2API_MAX_FAILOVER` | `2` | 换账号重试的最大次数 |
 | `MUSE2API_ACCOUNT_MAX_CONCURRENCY` | `4` | 每个账号的并行请求数（browser driver：每请求一个 tab，每个 tab 约占 300 MB 内存） |
-| `MUSE2API_WARM_THREADS` | `0` | 仅显式启用；无消耗健康检查请设为 0。已有环境变量配置优先。每个账号预先开好的对话数。muse.ai 新对话的第一条回复要 20～40 秒，已开好的对话约 5 秒，所以需要新对话的请求会放进预热好的对话里。每个预热对话多花一条短消息的额度；并发至少要 2 |
+| `MUSE2API_WARM_THREADS` | `2` | 每个账号预先开好的对话数。muse.ai 新对话的第一条回复要 20～40 秒，已开好的对话约 5 秒，所以需要新对话的请求会放进预热好的对话里。每个预热对话多花一条短消息的额度；并发至少要 2 |
+| `MUSE2API_OVERFLOW_THRESHOLD_CHARS` | `350000` | 超过该字符数的长对话会自动将早期历史（或过大的末条消息）以 `.txt` 附件上传，避开 muse.ai 输入框约 70 万字符限制（`0` 关闭） |
+| `MUSE2API_OVERFLOW_KEEP_RECENT_CHARS` | `120000` | 触发长上下文附件溢出时，保留在输入框内联发送的最新对话字符预算 |
 | `MUSE2API_CHROMIUM_PATH` | 自动探测 | 浏览器可执行文件路径 |
 | `MUSE2API_KEEPALIVE_ENABLED` | `true` | 后台定期续期会话并唤醒各账号的 VM |
 | `MUSE2API_KEEPALIVE_INTERVAL` | `600` | 两轮保活之间的秒数 |

@@ -5,7 +5,6 @@ lists, no real browser."""
 import os
 import socket
 import subprocess
-import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -66,7 +65,7 @@ def test_profile_owners_reports_every_match_and_skips_our_own_pid():
 def test_profile_owners_matches_a_relative_profile_against_an_absolute_one(
         tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    processes = [_chrome(7, f'"{tmp_path / "browser-profile"}"')]
+    processes = [ProcessInfo(7, f"chrome --user-data-dir={tmp_path / 'browser-profile'}")]
     assert [p.pid for p in profile_owners(Path("browser-profile"), processes)] == [7]
 
 
@@ -206,9 +205,7 @@ def test_failure_message_exit_21_without_a_holder_prints_manual_steps(tmp_path):
     message = proc._failure_message(["chrome"])
     assert "no holder was identified" in message
     assert "3 chrome.exe" in message
-    # The manual steps follow the platform the gateway runs on.
-    port_check = "netstat -ano" if sys.platform == "win32" else "lsof -i :18610"
-    assert port_check in message
+    assert "lsof -i :18610" in message  # POSIX steps on this platform
     assert "browser-profile" in message
 
 
@@ -242,3 +239,36 @@ def test_tail_lines_returns_only_the_last_lines(tmp_path):
     tail = tail_lines(log_file, 5)
     assert tail.splitlines() == [f"line {i}" for i in range(25, 30)]
     assert tail_lines(tmp_path / "missing.log") == ""
+
+
+def _sandbox_flag(monkeypatch, tmp_path, value):
+    """``--no-sandbox`` presence for a given MUSE2API_CHROMIUM_NO_SANDBOX value."""
+    monkeypatch.delattr(os, "geteuid", raising=False)  # pretend a non-root platform
+    if value is None:
+        monkeypatch.delenv("MUSE2API_CHROMIUM_NO_SANDBOX", raising=False)
+    else:
+        monkeypatch.setenv("MUSE2API_CHROMIUM_NO_SANDBOX", value)
+    proc = ChromiumProcess("chromium", 19210, tmp_path / "browser-profile")
+    return "--no-sandbox" in proc._chrome_args()
+
+
+def test_no_sandbox_env_off_by_default_and_rejects_negatives(monkeypatch, tmp_path):
+    # Regression guard for the container knob: a non-root user gets no
+    # --no-sandbox unless the knob explicitly asks for it.
+    assert _sandbox_flag(monkeypatch, tmp_path, None) is False
+    assert _sandbox_flag(monkeypatch, tmp_path, "") is False
+    assert _sandbox_flag(monkeypatch, tmp_path, "no") is False
+    assert _sandbox_flag(monkeypatch, tmp_path, "0") is False
+
+
+def test_no_sandbox_env_accepts_affirmative_values(monkeypatch, tmp_path):
+    assert _sandbox_flag(monkeypatch, tmp_path, "1") is True
+    assert _sandbox_flag(monkeypatch, tmp_path, "true") is True
+    assert _sandbox_flag(monkeypatch, tmp_path, "YES") is True
+
+
+def test_no_sandbox_still_automatic_for_root(monkeypatch, tmp_path):
+    monkeypatch.setattr(os, "geteuid", lambda: 0)
+    monkeypatch.delenv("MUSE2API_CHROMIUM_NO_SANDBOX", raising=False)
+    proc = ChromiumProcess("chromium", 19210, tmp_path / "browser-profile")
+    assert "--no-sandbox" in proc._chrome_args()
