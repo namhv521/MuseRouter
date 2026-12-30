@@ -325,6 +325,27 @@ dl.kv dd { margin: 0; overflow-wrap: anywhere; font-family: var(--mono); font-si
   table.resp tr.sep { background: var(--panel-2); }
 }
 .m-status { display: none; }
+/* Studio */
+#page-studio a.btn { color:var(--text); text-decoration:none }
+#studio-file::file-selector-button { border:1px solid var(--border-strong); border-radius:6px; background:var(--panel-2); color:var(--text); padding:7px 10px; margin-right:8px; cursor:pointer }
+.studio-grid { display:grid; grid-template-columns:minmax(0, 1fr) minmax(0,1.1fr); gap:18px; align-items:start }
+.studio-form { display:grid; gap:16px; padding:20px; min-width:0 }
+.studio-form textarea { min-height:145px; resize:vertical; line-height:1.55 }
+.studio-form input, .studio-form select { max-width:100%; min-width:0 }
+.studio-form select { color:var(--text); padding:8px }
+.studio-form .row label { flex:1; min-width:120px }
+.studio-form .seg button { flex:1; padding:9px }
+.studio-form .seg button[aria-pressed=true] { color:var(--accent); background:var(--accent-soft) }
+.studio-form .btn { justify-content:center }
+.studio-history { min-width:0 }
+.studio-history h2 { margin:3px 0 12px }
+.studio-history article { margin:0 0 12px; padding:15px; overflow-wrap:anywhere }
+.studio-history p { margin:8px 0; white-space:pre-wrap; max-height:9em; overflow:auto }
+.studio-history video,.studio-history img { display:block; width:100%; max-height:380px; object-fit:contain; background:var(--panel-2); border-radius:6px; margin:10px 0 }
+.studio-history small { color:var(--muted); margin-left:auto }
+.studio-history progress { accent-color:var(--accent); width:100% }
+#studio-reply { white-space:pre-wrap; overflow-wrap:anywhere }
+@media(max-width:760px){.studio-grid { grid-template-columns:minmax(0,1fr) }}
 </style>
 </head>
 <body>
@@ -368,6 +389,7 @@ dl.kv dd { margin: 0; overflow-wrap: anywhere; font-family: var(--mono); font-si
     <nav>
       <div class="navlabel">Manage</div>
       <a href="#overview" data-page="overview"><svg class="i"><use href="#i-overview"/></svg>Overview</a>
+      <a href="#studio" data-page="studio"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h18v16H3zM10 8v8l6-4z" fill-rule="evenodd"/></svg>Studio</a>
       <a href="#accounts" data-page="accounts"><svg class="i"><use href="#i-accounts"/></svg>Accounts<span class="count" id="nav-accounts"></span></a>
       <a href="#keys" data-page="keys"><svg class="i"><use href="#i-keys"/></svg>API Keys<span class="count" id="nav-keys"></span></a>
       <a href="#requests" data-page="requests"><svg class="i"><use href="#i-requests"/></svg>Requests</a>
@@ -415,6 +437,34 @@ dl.kv dd { margin: 0; overflow-wrap: anywhere; font-family: var(--mono); font-si
           <div class="panel"><div class="cardhead">Accounts<a class="link" href="#accounts">View all</a></div><div class="list" id="ov-accounts"></div></div>
           <div class="panel"><div class="cardhead">Theo model</div><div class="list" id="ov-models"></div></div>
           <div class="panel"><div class="cardhead">Theo status code</div><div class="list" id="ov-status"></div></div>
+        </div>
+      </section>
+
+      <section class="page" id="page-studio" hidden>
+        <div class="page-head">
+          <div class="grow"><h1>Muse Studio</h1><div class="sub">Tạo nội dung bằng tài khoản đang sẵn sàng trong MuseRouter.</div></div>
+          <a class="btn" href="#accounts">Quản lý tài khoản</a>
+        </div>
+        <div class="studio-grid">
+          <form id="studio-form" class="studio-form panel">
+            <div class="seg" aria-label="Loại nội dung">
+              <button type="button" data-kind="videos" aria-pressed="true">Video</button>
+              <button type="button" data-kind="images" aria-pressed="false">Ảnh</button>
+              <button type="button" data-kind="chat" aria-pressed="false">Chat</button>
+            </div>
+            <label class="f">Nội dung<textarea id="studio-prompt" required placeholder="Thuyền giấy trôi trên suối, góc máy sát mặt nước, nắng sớm xuyên qua tán lá…"></textarea></label>
+            <label class="f">Ảnh tham chiếu (tùy chọn)<input type="file" id="studio-file" accept="image/png,image/jpeg,image/webp"></label>
+            <div class="row" id="studio-options">
+              <label class="f">Tỷ lệ<select id="studio-size"><option>9:16</option><option>16:9</option><option>1:1</option></select></label>
+              <label class="f" id="studio-length">Thời lượng mong muốn<select id="studio-duration"><option value="5">5 giây</option><option value="8">8 giây</option><option value="10">10 giây</option><option value="16">16 giây</option></select></label>
+            </div>
+            <button class="btn big primary" id="studio-send" type="submit">Tạo video · muse-video</button>
+            <div id="studio-reply" role="status" hidden></div>
+          </form>
+          <div class="studio-history">
+            <h2>Tác vụ và thư viện<button class="link" type="button" id="studio-refresh">Làm mới</button></h2>
+            <div id="studio-tasks"></div>
+          </div>
         </div>
       </section>
 
@@ -520,7 +570,7 @@ dl.kv dd { margin: 0; overflow-wrap: anywhere; font-family: var(--mono); font-si
   const STORE = "muse2api.adminKey";
   const $ = (sel, root = document) => root.querySelector(sel);
   const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
-  const PAGES = {overview: "Overview", accounts: "Accounts", keys: "API Keys", requests: "Requests"};
+  const PAGES = {studio: "Studio", overview: "Overview", accounts: "Accounts", keys: "API Keys", requests: "Requests"};
   const state = {
     page: "overview", window: "24h", offset: 0, limit: 50,
     accounts: [], keys: [], builtin: [], capabilities: {}, timer: null, modalOpen: false,
@@ -1345,8 +1395,103 @@ dl.kv dd { margin: 0; overflow-wrap: anywhere; font-family: var(--mono); font-si
   $("#req-prev").addEventListener("click", () => { state.offset = Math.max(0, state.offset - state.limit); guarded(loadRequests); });
   $("#req-next").addEventListener("click", () => { state.offset += state.limit; guarded(loadRequests); });
 
+  let studioKind = "videos";
+  let studioBusy = false;
+  let studioPending = false;
+  const studioLabels = {videos:"Tạo video · muse-video", images:"Tạo ảnh · muse-image", chat:"Gửi · muse-chat"};
+  for (const b of $$("#studio-form [data-kind]")) b.onclick = () => {
+    studioKind = b.dataset.kind;
+    for (const item of $$("#studio-form [data-kind]")) item.setAttribute("aria-pressed", String(item === b));
+    $("#studio-options").hidden = studioKind === "chat";
+    $("#studio-length").hidden = studioKind !== "videos";
+    $("#studio-send").textContent = studioLabels[studioKind];
+    $("#studio-prompt").placeholder = studioKind === "chat" ? "Nhập câu hỏi của bạn…" : "Mô tả chủ thể, bối cảnh, ánh sáng và góc máy…";
+  };
+  async function loadStudio() {
+    if (studioBusy) return;
+    studioBusy = true;
+    try {
+      const {data} = await api("/admin/tasks?limit=50");
+      const area = $("#studio-tasks");
+      studioPending = data.some(t => ["queued","running"].includes(t.status));
+      if (!data.length) { area.textContent = "Ảnh và video đã tạo sẽ xuất hiện ở đây."; return; }
+      const labels = {queued:"Đang chờ", running:"Đang tạo", succeeded:"Hoàn tất", failed:"Lỗi", cancelled:"Đã hủy"};
+      for (const task of [...data].reverse()) {
+        const id = "job-" + task.id;
+        let box = document.getElementById(id);
+        if (!box) {
+          box = document.createElement("article");
+          box.id = id;
+          box.className = "panel";
+          area.prepend(box);
+        }
+        const stamp = task.status + task.progress;
+        if (box.dataset.stamp === stamp) continue;
+        box.dataset.stamp = stamp;
+        const video = task.kind === "video";
+        box.innerHTML = '<div class="row"><b>' + (video ? "Video" : "Ảnh") + ' · ' + esc(labels[task.status] || task.status) + '</b><small>' + esc(new Date(task.created_at*1000).toLocaleString("vi-VN")) + '</small></div><p>' + esc(task.request.prompt || "") + '</p>';
+        if (task.error) box.insertAdjacentHTML("beforeend", '<span class="ferr">' + esc(task.error.message) + '</span>');
+        if (["queued","running"].includes(task.status)) {
+          const progress = document.createElement("progress");
+          progress.max = 100;
+          if (task.progress) progress.value = task.progress;
+          progress.setAttribute("aria-label","Tiến độ");
+          box.append(progress);
+        }
+        for (const item of video ? [task.result] : task.result?.data || []) {
+          if (!item?.url) continue;
+          const path = new URL(item.url, location.href).pathname;
+          if (!/^\/v1\/media\/[\w.-]+$/.test(path)) continue;
+          const media = document.createElement(video ? "video" : "img");
+          if (video) { media.controls = true; media.preload = "metadata"; }
+          else { media.loading = "lazy"; media.alt = task.request.prompt; }
+          media.src = path;
+          const link = document.createElement("a");
+          link.className = "link"; link.href = path; link.download = "";
+          link.textContent = video ? "Tải video" : "Tải ảnh";
+          box.append(media,link);
+        }
+      }
+    } finally { studioBusy = false; }
+  }
+  $("#studio-refresh").onclick = () => guarded(loadStudio);
+  $("#studio-form").onsubmit = async e => {
+    e.preventDefault();
+    const kind = studioKind, prompt = $("#studio-prompt").value.trim();
+    const button = $("#studio-send"), reply = $("#studio-reply");
+    if (!prompt || button.disabled) return;
+    button.disabled = true;
+    reply.hidden = false;
+    reply.textContent = "Đang gửi yêu cầu…";
+    try {
+      const file = $("#studio-file").files[0];
+      if (file && file.size > 8*1024*1024) throw Error("Chọn ảnh nhỏ hơn 8 MB.");
+      const image = file && await new Promise((resolve,reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result);
+        reader.onerror = () => reject(Error("Không đọc được ảnh."));
+        reader.readAsDataURL(file);
+      });
+      const body = {prompt, size:$("#studio-size").value, image};
+      if (kind === "chat") {
+        const content = [{type:"text",text:prompt}];
+        if (image) content.push({type:"image_url", image_url:{url:image}});
+        const r = await api("/admin/studio/chat",{method:"POST",body:{model:"muse-chat",messages:[{role:"user",content}]}});
+        reply.textContent = r.choices[0].message.content;
+      } else {
+        if (kind === "videos") { body.model="muse-video"; body.duration=Number($("#studio-duration").value); }
+        else { body.model="muse-image"; body.async=true; }
+        await api("/admin/studio/"+kind,{method:"POST",body});
+        reply.textContent = "Đã gửi. Bạn có thể theo dõi trong thư viện.";
+        studioPending = true;
+        await loadStudio();
+      }
+    } catch (err) { reply.textContent = err.message; }
+    finally { button.disabled = false; }
+  };
+
   // ---- routing: #page or #requests?key=..&account=.. ----
-  const loaders = {overview: loadOverview, accounts: loadAccountsPage, keys: loadKeys, requests: loadRequests};
+  const loaders = {studio: loadStudio, overview: loadOverview, accounts: loadAccountsPage, keys: loadKeys, requests: loadRequests};
   function parseHash() {
     const [page, query] = location.hash.replace(/^#/, "").split("?");
     return {page: loaders[page] ? page : "", params: new URLSearchParams(query || "")};
@@ -1428,7 +1573,8 @@ dl.kv dd { margin: 0; overflow-wrap: anywhere; font-family: var(--mono); font-si
   function tick(n) {
     if (document.hidden || state.modalOpen) return;
     const p = state.page;
-    if (p === "requests" && $("#f-live").checked) guarded(loadRequests);
+    if (p === "studio" && studioPending) guarded(loadStudio);
+    else if (p === "requests" && $("#f-live").checked) guarded(loadRequests);
     else if (p === "accounts" && n % 2 === 0) guarded(loadAccountsPage);
     else if ((p === "overview" || p === "keys") && n % 6 === 0) guarded(loaders[p]);
     // Keep the sidebar health indicator fresh on pages that do not fetch status.
