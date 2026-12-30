@@ -62,7 +62,7 @@ class Plan(BaseModel):
 
     count: int = Field(default=30, ge=1, le=50)
     samples: int = Field(default=3, ge=1, le=6)
-    scenes: int = Field(default=8, ge=4, le=16, multiple_of=4)
+    scenes: int = Field(default=36, ge=4, le=44, multiple_of=4)
     style: str = Field(default="Roblox R6", min_length=1, max_length=120)
     brief: str = Field(default="", max_length=1000)
     render: bool = False
@@ -283,13 +283,16 @@ def parse_batch(raw, amount, length, existing):
 
 async def scripts(job, chat):
     plan, episodes = job["plan"], job["episodes"]
-    amount = min(2, plan["count"] - len(episodes))
     length = plan["scenes"]
+    # Keep long scripts in separate replies to avoid truncated JSON.
+    amount = min(1 if length > 16 else 2, plan["count"] - len(episodes))
     prompt = f"""Viết {amount} truyện ngắn mới bằng tiếng Việt, mỗi truyện đúng {length} cảnh.
 Phong cách hình ảnh: {plan["style"]}. Yêu cầu: {plan["brief"]}.
 Học kỹ thuật kể chuyện từ phân tích bên dưới, không sao chép lời, tình tiết, tên hay nhân vật có sẵn.
 Mỗi tập khác chủ đề và cú lật. Mở bằng bất thường cụ thể, tăng xung đột, kết thúc có bất ngờ hợp lý.
-Mỗi cảnh 4 giây, text là một câu kể 10–16 từ, visual gồm bối cảnh, hành động, biểu cảm và góc máy.
+Chia thành {length // 4} đoạn liền mạch, mỗi đoạn 4 cảnh. Mỗi đoạn thêm một manh mối,
+hành động hoặc lựa chọn có hậu quả. Không lặp lời, không kể lại phần trước.
+Mỗi cảnh 4 giây, text là một câu kể 8–14 từ, visual gồm bối cảnh, hành động, biểu cảm và góc máy.
 cast cố định tên, màu sắc, trang phục. Chỉ trả về mảng JSON, không markdown, không viết tắt.
 Mẫu cấu trúc: [{{"title":"...","cast":"...","scenes":[{{"text":"...","visual":"..."}}]}}]
 Tránh các tập đã viết: {json.dumps([e["title"] for e in episodes], ensure_ascii=False)}

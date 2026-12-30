@@ -61,7 +61,7 @@ def test_complete_and_resume(tmp_path, monkeypatch):
         assert len(parts) == 2
         return {"url": "/v1/media/test.mp4"}
 
-    plan = c.Plan(urls=["https://youtube.com/@abc"], count=30, render=True)
+    plan = c.Plan(urls=["https://youtube.com/@abc"], count=30, scenes=8, render=True)
     job = c.new_job(plan)
 
     async def run():
@@ -87,7 +87,7 @@ def test_frames(tmp_path):
 
 def test_pause_and_odd_count(tmp_path, monkeypatch):
     monkeypatch.setattr(c, "ROOT", tmp_path)
-    job = c.new_job(c.Plan(urls=["https://www.facebook.com/test"], count=31, render=False))
+    job = c.new_job(c.Plan(urls=["https://www.facebook.com/test"], count=31, scenes=8, render=False))
     job["analyses"] = [{"source": job["plan"]["urls"][0], "analysis": "test"}]
     c.active[job["id"]] = {"stop": True}
     asyncio.run(c.process(job, None, None, None, None))
@@ -211,3 +211,38 @@ def test_series_via_studio(client, admin, monkeypatch, tmp_path):
     assert len(job["episodes"]) == 1 and not job["plan"]["render"]
     assert not list(tmp_path.glob("*.frames"))
     assert not client.app.state.services.tasks.list()
+
+
+@pytest.mark.parametrize("scenes", [32, 36, 40, 44])
+def test_long_series(tmp_path, monkeypatch, scenes):
+    monkeypatch.setattr(c, "ROOT", tmp_path)
+    urls = ["https://youtube.com/@abc"]
+    assert c.Plan(urls=urls).scenes == 36
+    for invalid in (33, 48):
+        with pytest.raises(ValueError):
+            c.Plan(urls=urls, scenes=invalid)
+    job = c.new_job(c.Plan(urls=urls, count=2, scenes=scenes, render=True))
+    job["analyses"] = [{"source": job["plan"]["urls"][0], "analysis": "test"}]
+    videos = []
+
+    async def chat(prompt, images):
+        i = len(job["episodes"])
+        return json.dumps([dict(title=str(i), cast="An", scenes=[
+            dict(text=f"{i}.{n}", visual="An") for n in range(scenes)
+        ])])
+
+    async def video(**kw):
+        videos.append(kw)
+        return {"id": str(len(videos))}
+
+    def join(parts):
+        assert len(parts) == scenes // 4
+        i = len(videos) // len(parts) - 1
+        assert [line for part in parts for line in part["lines"]] == [
+            f"{i}.{n}" for n in range(scenes)
+        ]
+        return {"url": f"/v1/media/{i}.mp4"}
+
+    asyncio.run(c.process(job, chat, video, lambda _: {"status": "completed"}, join))
+    assert job["status"] == "done", job["error"]
+    assert sum(v["duration"] for v in videos) == 2 * scenes * 4
