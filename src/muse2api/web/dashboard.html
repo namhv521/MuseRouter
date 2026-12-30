@@ -1120,26 +1120,36 @@ Bà (ba): tóc bạc, áo tím. Mẹ (me): áo xanh ngọc. Chú (chu): áo cam.
     if (!useAlias && !label) return;
     button.disabled = manualLogin.disabled = true;
     status.hidden = false;
-    status.textContent = "Đang mở Chrome… Cửa sổ sẽ đóng sau 5 phút.";
+    status.textContent = "Đang mở Chrome… Giữ tab Dashboard mở. Đóng cửa sổ Chrome tạm để hủy.";
     const messages = {
       opening: "Đang mở biểu mẫu Muse…",
-      submitted: "Đã nhấn Continue. Đang kiểm tra màn hình nhập mã…",
-      waiting: "Đang chờ OTP. Nhập mã trong Chrome.",
-      check: "Chưa thấy ô nhập mã. Kiểm tra thông báo trong Chrome."
+      waiting: "Nhập OTP trong Chrome.",
+      birthday: "Nhập ngày sinh của bạn trong Chrome rồi xem lại điều khoản trước khi xác nhận.",
+      human: "Hoàn tất bước xác minh người dùng trong Chrome.",
+      selfie: "Muse đang yêu cầu bạn xác minh bằng ảnh trong Chrome.",
+      card: "Xem yêu cầu xác minh thẻ trực tiếp trong Chrome.",
+      check: "Tiếp tục trong Chrome. Nếu ô email trống, hãy điền lại địa chỉ hiển thị ở đây.",
+      checking: "Đang kiểm tra API phiên Muse…",
+      reauth: "Phiên chưa được chấp nhận. Kiểm tra đăng nhập trong Chrome.",
+      retry: "Không kết nối được API phiên. Sẽ kiểm tra lại sau 15 giây.",
+      pending: "Phiên Muse chưa sẵn sàng. Sẽ kiểm tra lại sau 15 giây."
     };
     let active = true, timer;
     async function update() {
       try {
         const {email, stage} = await api("/admin/login-browser");
-        if (active && email) status.textContent = email + " · " + messages[stage];
+        if (active && messages[stage]) {
+          status.textContent = (email ? email + " · " : "") + messages[stage] +
+            " Giữ tab này mở. Đóng Chrome tạm để hủy.";
+        }
       } catch { /* The sign-in request reports any final error. */ }
       if (active) timer = setTimeout(update, 1500);
     }
     try {
-      if (useAlias) timer = setTimeout(update, 500);
+      timer = setTimeout(update, 500);
       await api("/admin/login-browser", {method: "POST", body: {label, use_alias: useAlias}});
       await loadAccountsPage();
-      toast("Muse account added.");
+      toast("API phiên Muse đã xác nhận. Đã lưu tài khoản vào pool.");
     } finally {
       active = false;
       clearTimeout(timer);
