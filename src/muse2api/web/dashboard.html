@@ -497,14 +497,27 @@ dl.kv dd { margin: 0; overflow-wrap: anywhere; font-family: var(--mono); font-si
           <div><label for="seriesStyle">Tạo hình</label><select id="seriesStyle"><option>Roblox R6</option><option>Hoạt hình đất sét</option><option>Hoạt hình 3D tí hon</option><option>Hoạt hình 2D vẽ tay</option></select></div>
           <div><label for="seriesCount">Số tập (1–50)</label><input type="number" id="seriesCount" min="1" max="50" required value="30"></div>
           <div><label for="seriesSample">Video mẫu / nguồn</label><input type="number" id="seriesSample" required min="1" max="6" value="3"></div>
-          <div><label for="seriesScenes">Độ dài mỗi tập</label><select id="seriesScenes"><option value="4">4 cảnh · 16 giây</option><option value="8" selected>8 cảnh · 32 giây</option><option value="12">12 cảnh · 48 giây</option><option value="16">16 cảnh · 64 giây</option></select></div>
+          <div><label for="seriesScenes">Độ dài mỗi tập</label><select id="seriesScenes">
+            <optgroup label="Tập dài">
+              <option value="32">2 phút 08 giây · 32 cảnh</option>
+              <option value="36" selected>2 phút 24 giây · 36 cảnh</option>
+              <option value="40">2 phút 40 giây · 40 cảnh</option>
+              <option value="44">2 phút 56 giây · 44 cảnh</option>
+            </optgroup>
+            <optgroup label="Tập ngắn">
+              <option value="4">16 giây · 4 cảnh</option>
+              <option value="8">32 giây · 8 cảnh</option>
+              <option value="12">48 giây · 12 cảnh</option>
+              <option value="16">1 phút 04 giây · 16 cảnh</option>
+            </optgroup>
+          </select></div>
         </div>
         <label for="seriesBrief">Định hướng riêng (tùy chọn)</label>
         <textarea id="seriesBrief" rows="2" maxlength="1000" placeholder="Ví dụ: Chuyện học đường Việt Nam, hài hước, kết thúc bất ngờ."></textarea>
         <label><input type="checkbox" id="seriesRender"> Tự tạo video sau khi viết đủ kịch bản</label>
         <div class="row" style="margin-top:14px;align-items:center">
           <button class="btn primary big" id="seriesStart">Bắt đầu loạt mới</button>
-          <span id="seriesEstimate" class="hint"></span>
+          <span id="seriesEstimate" class="hint" role="status"></span>
         </div>
       </form>
       <p id="seriesError" role="alert"></p>
@@ -1592,7 +1605,9 @@ Bà (ba): tóc bạc, áo tím. Mẹ (me): áo xanh ngọc. Chú (chu): áo cam.
   let timer, current, signature;
   function estimate(){
     const n=Number(document.getElementById('seriesCount').value), shots=Number(document.getElementById('seriesScenes').value);
-    document.getElementById('seriesEstimate').textContent=n*shots+' cảnh · '+(document.getElementById('seriesRender').checked?n*shots/4:0)+' yêu cầu video dự kiến, chưa tính lần thử lại và chat.';
+    const rendering=document.getElementById('seriesRender').checked;
+    document.getElementById('seriesEstimate').textContent=shots/4+' đoạn mỗi tập · '+
+      (rendering?'Dự kiến '+n*shots/4+' lượt tạo video, chưa tính lần thử lại.':'Chỉ viết kịch bản. Chưa tạo video.');
   }
   form.oninput=estimate;estimate();
   const base='/admin/studio/campaigns';
@@ -1640,7 +1655,7 @@ Bà (ba): tóc bạc, áo tím. Mẹ (me): áo xanh ngọc. Chú (chu): áo cam.
     }
     for(const a of job.analyses)detail('Phân tích · '+a.source+' · '+a.samples.length+' video',a.analysis+'\n\n'+a.samples.map(s=>s.url).join('\n'));
     job.episodes.forEach((ep,i)=>{
-      const d=detail((i+1)+'. '+ep.title+(ep.url?' · Đã ghép':''),
+      const d=detail((i+1)+'. '+ep.title+' · '+ep.scenes.length+' cảnh'+(ep.url?' · Đã ghép':''),
         ep.cast+'\n\n'+ep.scenes.map((s,n)=>(n+1)+'. '+s.text+'\n'+s.visual).join('\n\n'));
       button(d,'Mở riêng tập này trong Dựng truyện',()=>{
         const text=document.getElementById('storyText');
