@@ -58,6 +58,7 @@ def test_state_sorts_a_video_card_by_testid():
     if not node:
         pytest.skip("node not available")
     js = """
+      globalThis.location = new URL('https://muse.ai/thread/test');
       const mk = (tid, src, w, h) => ({
         getAttribute: (k) => k === 'data-testid' ? tid : null,
         querySelector: (s) => s === 'video' ? null : {currentSrc: src, src, naturalWidth: w, naturalHeight: h, videoWidth: 0, videoHeight: 0},

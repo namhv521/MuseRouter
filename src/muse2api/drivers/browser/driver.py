@@ -624,6 +624,8 @@ class BrowserDriver(MuseDriver):
             # A busy page can leave Runtime.evaluate unanswered while it loads; poll again.
             with contextlib.suppress(CDPError, TimeoutError):
                 state = await tab.session.evaluate(dom.PAGE_STATE, timeout=5.0) or {}
+                if state.get("loginRedirect"):
+                    raise UpstreamAuthError("Muse session expired. Please sign in again.")
                 # Ready is not enough: the app may have redirected the
                 # navigation back to the previous thread, whose composer would
                 # silently take this request's prompt.
@@ -695,6 +697,8 @@ class BrowserDriver(MuseDriver):
 
     async def _state(self, tab: Tab) -> dict[str, Any]:
         state: dict[str, Any] = await tab.session.evaluate(dom.CHAT_STATE) or {}
+        if state.get("loginRedirect"):
+            raise UpstreamAuthError("Muse session expired. Please sign in again.")
         # The bubble's innerText is the *rendered* text: markdown markers are
         # lost and zero-width renderer artifacts leak in. Convert the bubble's
         # HTML back to markdown so lastText is the reply's source form. The
@@ -1182,6 +1186,7 @@ class BrowserDriver(MuseDriver):
     # shown or attachment loading): giving up then threw away images that landed
     # a minute later, and the failover started the whole generation over.
     _OVERRUN_FACTOR = 2.5
+    _VIDEO_IDLE_REFRESH = 90.0
 
     async def _text_only_action(self, tab: Tab, kind: str, text: str, grace: float,
                                 *, denied: bool, asked: bool) -> tuple[str, str | None]:
@@ -1283,6 +1288,8 @@ class BrowserDriver(MuseDriver):
             "busy": False,
         }
         started = time.monotonic()
+        last_active = started
+        refreshed_path = ""
         while True:
             elapsed = time.monotonic() - started
             if self._wait_expired(elapsed, timeout, ctx):
@@ -1291,19 +1298,34 @@ class BrowserDriver(MuseDriver):
                 raise asyncio.CancelledError
             await asyncio.sleep(0.6)
             st = await self._state(tab)
+            path = st.get("threadPath", "")
+            if refreshed_path and path and path != refreshed_path:
+                raise UpstreamError("Muse left the video thread during refresh")
             if st.get("approval"):
                 await self._deny_approvals(tab)
-                ctx["denied"], ctx["text_done_at"] = True, None
-                continue
+                ctx["denied"] = True
             if on_progress:
                 on_progress(min(95, int(elapsed / timeout * 100)))
             outcome, payload = await self._step_media(tab, st, kind, ctx)
             if outcome in ("fresh", "link"):
                 return payload  # type: ignore[return-value]  # payload non-None for these outcomes
-        if ctx["busy"]:
-            log.warning("%s still generating after %.0fs; giving up", kind, elapsed)
-        message = f"{kind} generation timed out"
-        raise UpstreamTimeout(message)
+            # Refresh a silent saved thread once. Never resubmit the generation.
+            if ctx["busy"] or ctx["text_done_at"] is not None or not is_thread_url(path):
+                last_active = time.monotonic()
+            elif (kind == "video" and not refreshed_path
+                  and time.monotonic() - last_active >= self._VIDEO_IDLE_REFRESH):
+                refreshed_path = path
+                log.info("Refreshing idle video thread after %.0fs", elapsed)
+                await tab.session.send("Page.reload")
+        reason = "still generating" if ctx["busy"] else "no attachment received"
+        message = f"{kind} generation timed out after {elapsed:.0f}s ({reason})"
+        log.warning("%s; refreshed=%s, asked=%s, denied=%s", message,
+                    bool(refreshed_path), ctx["asked"], ctx["denied"])
+        error = UpstreamTimeout(message)
+        if kind == "video":
+            # Muse may still deliver the submitted clip. Avoid a second charge.
+            error.retryable = False
+        raise error
 
     _VIDEO_EXT = (".mp4", ".webm", ".mov", ".m4v")
     _IMAGE_EXT = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".avif")

@@ -589,3 +589,60 @@ async def test_a_failed_warm_round_is_retried(tmp_path, monkeypatch, fast):
     await drv._fill_warm(ACC)
     assert len(attempts) == 2
     assert sum(t.warm for t in drv._tabs[ACC.id]) == 1
+
+
+async def test_video_detects_login_redirect_during_generation(driver, fast):
+    from muse2api.errors import UpstreamAuthError
+
+    tab = _media_tab([{"loginRedirect": True}])
+    with pytest.raises(UpstreamAuthError, match="sign in"):
+        await driver._wait_media(tab, {}, "video", 0.1, on_progress=None, cancel=None)
+
+
+async def test_video_not_hidden_by_resolved_approval(driver, fast):
+    video = {"kind": "video", "src": "blob:video"}
+    tab = _media_tab([{"approval": True, "attachments": [video]}])
+    assert await driver._wait_media(
+        tab, {}, "video", 0.1, on_progress=None, cancel=None,
+    ) == video
+
+
+async def test_idle_video_refreshes_saved_thread_only_once(driver, fast, monkeypatch):
+    monkeypatch.setattr(driver, "_VIDEO_IDLE_REFRESH", 0)
+    saved = {"threadPath": "/thread/abc"}
+    video = {"kind": "video", "src": "blob:video"}
+    tab = _media_tab([{"threadPath": "/thread/new"}, {**saved, "generating": True},
+                      saved, saved, {**saved, "attachments": [video]}])
+    calls = []
+
+    async def send(method):
+        calls.append((method, len(tab.session.states)))
+
+    monkeypatch.setattr(tab.session, "send", send, raising=False)
+    assert await driver._wait_media(
+        tab, {}, "video", 1, on_progress=None, cancel=None,
+    ) == video
+    assert calls == [("Page.reload", 2)]
+
+
+async def test_submitted_video_timeout_does_not_fail_over(driver, fast):
+    from muse2api.errors import UpstreamTimeout
+
+    with pytest.raises(UpstreamTimeout, match="no attachment received") as exc:
+        await driver._wait_media(_media_tab([{}]), {}, "video", 0.01, on_progress=None, cancel=None)
+    assert not exc.value.retryable
+
+
+async def test_login_redirect_before_send(driver, fast):
+    from muse2api.drivers.browser import dom
+    from muse2api.errors import UpstreamAuthError
+
+    class Redirect(_NavSession):
+        async def evaluate(self, expr, **kwargs):
+            if expr == dom.PAGE_STATE:
+                return {"loginRedirect": True}
+            return await super().evaluate(expr, **kwargs)
+
+    tab = _Tab("a0", "ctx", "t", Redirect(router=False))  # type: ignore[arg-type]
+    with pytest.raises(UpstreamAuthError, match="sign in"):
+        await driver._new_thread(tab)

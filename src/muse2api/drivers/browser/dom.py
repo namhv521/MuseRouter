@@ -41,6 +41,11 @@ _AGENT_BUBBLES_JS = (
 )
 
 
+# A sign-in redirect can land on a blocked host with no visible login text.
+_LOGIN_REDIRECT = """((location.hostname === 'www.facebook.com' &&
+    location.pathname.startsWith('/aymh/redirect')) ||
+    (location.hostname === 'muse.ai' && location.pathname === '/login'))"""
+
 PAGE_STATE = f"""(() => {{
   const body = document.body ? document.body.innerText : '';
   const hydration = document.querySelector('[data-hatch-shell-hydration-state]');
@@ -48,6 +53,7 @@ PAGE_STATE = f"""(() => {{
     ready: document.readyState === 'complete' && !!document.querySelector({q(INPUT)})
            && (!hydration || hydration.getAttribute('data-hatch-shell-hydration-state') === 'hydrated')
            && !body.includes('Connecting...'),
+    loginRedirect: {_LOGIN_REDIRECT},
     hasInput: !!document.querySelector({q(INPUT)}),
     path: location.pathname,
     head: body.slice(0, 800),
@@ -99,6 +105,8 @@ CHAT_STATE = f"""(() => {{
   }});
   const tail = document.body ? document.body.innerText.slice(-600) : '';
   return {{ agentCount: bubbles.length, lastText: last, lastHtml,
+            loginRedirect: {_LOGIN_REDIRECT},
+            threadPath: location.origin === 'https://muse.ai' ? location.pathname : '',
             generating: !!document.querySelector({q(STOP_BUTTON)}),
             approval: !!document.querySelector({q(APPROVAL_CARD)}),
             attachments: atts, tail }};
