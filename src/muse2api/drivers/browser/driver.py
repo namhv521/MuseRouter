@@ -209,6 +209,7 @@ class BrowserDriver(MuseDriver):
         self._opening: dict[str, int] = {}
         self._tab_cond = asyncio.Condition()
         self._ctx_lock = asyncio.Lock()
+        self._launch_lock = asyncio.Lock()
         # Last quota snapshot per account (see ``quota``) and the lock serialising reads.
         self._quota_cache: dict[str, dict[str, Any]] = {}
         self._quota_locks: dict[str, asyncio.Lock] = {}
@@ -228,6 +229,8 @@ class BrowserDriver(MuseDriver):
             block_hosts=self.settings.block_hosts,
             site_isolation=self.settings.browser_site_isolation,
         )
+        if self.settings.browser_on_demand:
+            return
         ws_url = await self._chromium.start()
         self._browser = await CDPSession.connect(ws_url)
         log.info("browser driver ready")
@@ -246,7 +249,8 @@ class BrowserDriver(MuseDriver):
     async def health(self) -> dict[str, Any]:
         ok = self._browser is not None and not self._browser.closed
         tabs = [t for ts in self._tabs.values() for t in ts]
-        return {"driver": self.name, "ok": ok, "tabs": len(tabs),
+        ready = ok or (self.settings.browser_on_demand and self._chromium is not None)
+        return {"driver": self.name, "ok": ready, "browser_running": ok, "tabs": len(tabs),
                 "busy_tabs": sum(t.busy for t in tabs)}
 
     # ------------------------------------------------------------ tabs
@@ -296,6 +300,11 @@ class BrowserDriver(MuseDriver):
         tab: Tab | None = None
         async with self._tab_cond:
             while True:
+                if self.settings.browser_on_demand:
+                    used = sum(map(len, self._tabs.values())) + sum(self._opening.values())
+                    if used >= self.settings.max_open_tabs:
+                        await self._tab_cond.wait()
+                        continue
                 tabs = self._tabs.setdefault(account.id, [])
                 dead.extend(self._drop_dead_tabs(tabs))
                 tab, to_open = self._claim_or_plan(account, tabs, limit, prefer)
@@ -313,6 +322,8 @@ class BrowserDriver(MuseDriver):
         finally:
             async with self._tab_cond:
                 self._opening[account.id] -= 1
+                if not tab:
+                    await self._stop_if_idle()
                 if tab:
                     tab.busy = True
                     self._tabs.setdefault(account.id, []).append(tab)
@@ -323,7 +334,29 @@ class BrowserDriver(MuseDriver):
         log.info("opened tab %d for account %s", len(self._tabs[account.id]), account.id)
         return tab
 
+    async def _stop_if_idle(self) -> None:
+        # Caller holds _tab_cond, so no new tab can start during shutdown.
+        if not self.settings.browser_on_demand or any(self._tabs.values()) or any(self._opening.values()):
+            return
+        if self._browser:
+            await self._browser.close()
+            self._browser = None
+        self._contexts.clear()
+        if self._chromium:
+            await self._chromium.stop()
+
+    async def _release_on_demand(self, tab: Tab) -> None:
+        try:
+            await self._close_tab(tab)
+        finally:
+            async with self._tab_cond:
+                await self._stop_if_idle()
+                self._tab_cond.notify_all()
+
     async def _checkin(self, tab: Tab) -> None:
+        if self.settings.browser_on_demand:
+            await asyncio.shield(self._release_on_demand(tab))
+            return
         # Free the tab before taking the lock: a request cancelled while waiting for
         # the lock (client gone) must not leave its tab marked busy for good.
         tab.busy = False
@@ -338,6 +371,12 @@ class BrowserDriver(MuseDriver):
     async def _ensure_browser(self) -> CDPSession:
         if self._browser is not None and not self._browser.closed:
             return self._browser
+        async with self._launch_lock:
+            if self._browser is None or self._browser.closed:
+                await self._connect_browser()
+            return self._browser
+
+    async def _connect_browser(self) -> None:
         log.info("reconnecting browser / CDP session...")
         if self._chromium is None:
             message = "chromium process was never started"
@@ -345,7 +384,6 @@ class BrowserDriver(MuseDriver):
         ws_url = await self._chromium.start()
         self._browser = await CDPSession.connect(ws_url)
         self._contexts.clear()
-        return self._browser
 
     async def _browser_send(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
         """Send a CDP command, reconnecting once on transport-level failure."""
@@ -1038,7 +1076,7 @@ class BrowserDriver(MuseDriver):
 
     def prewarm(self, account: Account) -> None:
         """Top up ``account``'s warm threads in the background (``MUSE2API_WARM_THREADS``)."""
-        if self.settings.warm_threads <= 0 or self._browser is None:
+        if self.settings.browser_on_demand or self.settings.warm_threads <= 0 or self._browser is None:
             return
         task = self._warming.get(account.id)
         if task and not task.done():

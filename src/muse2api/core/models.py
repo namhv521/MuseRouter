@@ -69,6 +69,8 @@ def resolve_model(name: str | None, kind: ModelKind) -> ModelSpec:
     """
     if not name:
         return MODELS[DEFAULT_BY_KIND[kind]]
+    if name.lower() == "muse-video-2.0":
+        raise InvalidRequest("Muse Video 2.0 is not selectable on this gateway. Use muse-video.")
     key = ALIASES.get(name, name)
     spec = MODELS.get(key)
     if spec is None:

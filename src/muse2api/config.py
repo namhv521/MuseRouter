@@ -63,6 +63,8 @@ class Settings(BaseSettings):
     # browser driver
     chromium_path: str = ""
     cdp_port: int = 19210
+    browser_on_demand: bool = False
+    max_open_tabs: int = Field(default=3, ge=1)
     headless: bool = True
     browser_proxy: str = Field(
         default="",
