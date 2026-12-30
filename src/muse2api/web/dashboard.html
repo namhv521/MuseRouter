@@ -346,6 +346,19 @@ dl.kv dd { margin: 0; overflow-wrap: anywhere; font-family: var(--mono); font-si
 .studio-history progress { accent-color:var(--accent); width:100% }
 #studio-reply { white-space:pre-wrap; overflow-wrap:anywhere }
 @media(max-width:760px){.studio-grid { grid-template-columns:minmax(0,1fr) }}
+#page-series .panel,#page-story .panel { padding:clamp(14px,3vw,28px); margin-bottom:18px; overflow-wrap:anywhere }
+:is(#page-series,#page-story) h3 { margin:0 0 14px; font-size:19px }
+:is(#page-series,#page-story) .tag { color:var(--muted); font-size:13px; font-weight:400; margin-left:6px }
+:is(#page-series,#page-story) label { display:block; margin:14px 0 6px; font-weight:550 }
+:is(#page-series,#page-story) :is(textarea,select,input[type=number]) { width:100%; font:inherit; padding:9px; border:1px solid var(--border-strong); border-radius:7px; color:var(--text); background:var(--panel) }
+:is(#page-series,#page-story) .hint { color:var(--muted); font-size:13px; margin-top:6px }
+.story-grid,.series-options { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,230px),1fr)); gap:12px }
+#storySummary,#seriesResults details,#storyStatus { margin-top:14px }
+#storyPlan,#seriesResults p { white-space:pre-wrap; overflow-wrap:anywhere }
+#storyImage { max-width:100% }
+#storyOutput video { display:block; max-width:100%; max-height:500px }
+#seriesError { color:var(--err) }
+:is(#page-story,#page-series) summary { cursor:pointer; color:var(--accent); margin:10px 0 }
 </style>
 </head>
 <body>
@@ -390,6 +403,8 @@ dl.kv dd { margin: 0; overflow-wrap: anywhere; font-family: var(--mono); font-si
       <div class="navlabel">Manage</div>
       <a href="#overview" data-page="overview"><svg class="i"><use href="#i-overview"/></svg>Overview</a>
       <a href="#studio" data-page="studio"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h18v16H3zM10 8v8l6-4z" fill-rule="evenodd"/></svg>Studio</a>
+      <a href="#series" data-page="series"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h18v4H3zM3 10h18v4H3zM3 16h18v4H3z"/></svg>Loạt video</a>
+      <a href="#story" data-page="story"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 2h16v20H4zM7 6v2h10V6zM7 11v2h10v-2zM7 16v2h6v-2z" fill-rule="evenodd"/></svg>Dựng truyện</a>
       <a href="#accounts" data-page="accounts"><svg class="i"><use href="#i-accounts"/></svg>Accounts<span class="count" id="nav-accounts"></span></a>
       <a href="#keys" data-page="keys"><svg class="i"><use href="#i-keys"/></svg>API Keys<span class="count" id="nav-keys"></span></a>
       <a href="#requests" data-page="requests"><svg class="i"><use href="#i-requests"/></svg>Requests</a>
@@ -467,6 +482,85 @@ dl.kv dd { margin: 0; overflow-wrap: anywhere; font-family: var(--mono); font-si
           </div>
         </div>
       </section>
+
+  <section class="page" hidden id="page-series">
+    <div class="panel pad">
+      <h3>Loạt video từ kênh <span class="tag">muse-video · 9:16</span></h3>
+      <form id="seriesForm">
+        <label for="seriesUrls">Kênh hoặc video ngắn công khai · mỗi dòng một liên kết HTTPS</label>
+        <textarea id="seriesUrls" rows="3" placeholder="https://www.tiktok.com/@tenkenh&#10;https://www.youtube.com/@tenkenh/shorts&#10;https://www.facebook.com/tenkenh/reels"></textarea>
+        <div class="hint">Mỗi video được lấy 9 khung hình và gửi đến Muse để phân tích hình ảnh, bố cục và cách kể. Không phân tích âm thanh. Nếu kênh yêu cầu đăng nhập, hãy dùng liên kết video công khai.</div>
+        <label for="seriesFiles">Hoặc chọn tối đa 6 video trên máy · mỗi video tối đa 3 phút</label>
+        <input type="file" id="seriesFiles" accept="video/*" multiple style="max-width:100%">
+        <div class="hint">Chỉ gửi ảnh ghép và tên tệp. Để trống ô liên kết nếu kênh bị chặn.</div>
+        <div class="row series-options">
+          <div><label for="seriesStyle">Tạo hình</label><select id="seriesStyle"><option>Roblox R6</option><option>Hoạt hình đất sét</option><option>Hoạt hình 3D tí hon</option><option>Hoạt hình 2D vẽ tay</option></select></div>
+          <div><label for="seriesCount">Số tập (1–50)</label><input type="number" id="seriesCount" min="1" max="50" required value="30"></div>
+          <div><label for="seriesSample">Video mẫu / nguồn</label><input type="number" id="seriesSample" required min="1" max="6" value="3"></div>
+          <div><label for="seriesScenes">Độ dài mỗi tập</label><select id="seriesScenes"><option value="4">4 cảnh · 16 giây</option><option value="8" selected>8 cảnh · 32 giây</option><option value="12">12 cảnh · 48 giây</option><option value="16">16 cảnh · 64 giây</option></select></div>
+        </div>
+        <label for="seriesBrief">Định hướng riêng (tùy chọn)</label>
+        <textarea id="seriesBrief" rows="2" maxlength="1000" placeholder="Ví dụ: Chuyện học đường Việt Nam, hài hước, kết thúc bất ngờ."></textarea>
+        <label><input type="checkbox" id="seriesRender"> Tự tạo video sau khi viết đủ kịch bản</label>
+        <div class="row" style="margin-top:14px;align-items:center">
+          <button class="btn primary big" id="seriesStart">Bắt đầu loạt mới</button>
+          <span id="seriesEstimate" class="hint"></span>
+        </div>
+      </form>
+      <p id="seriesError" role="alert"></p>
+    </div>
+    <div class="panel pad">
+      <div class="row" style="align-items:center">
+        <h3 style="margin:0">Dự án trên máy</h3>
+        <select id="seriesJobs" aria-label="Chọn dự án" style="flex:1;min-width:0;max-width:100%"><option>Chưa có dự án</option></select>
+        <button id="seriesReload" class="btn ghost">Làm mới</button>
+      </div>
+      <p id="seriesStatus" role="status">Chọn dự án để xem kết quả.</p>
+      <div id="seriesActions" class="row" style="margin-bottom:14px"></div>
+      <div id="seriesResults"></div>
+    </div>
+  </section>
+  <section class="page" hidden id="page-story">
+    <div class="panel pad">
+      <h3>Dựng truyện <span class="tag">muse-video · 9:16</span></h3>
+      <p class="hint">Mỗi dòng là một cảnh. Viết lời kể trước, thêm dấu | rồi mô tả hình ảnh nếu cần. Mỗi cảnh nên có 10–16 từ.</p>
+      <div class="story-grid">
+        <div>
+          <label for="storyText">Kịch bản</label>
+          <textarea id="storyText" rows="10" spellcheck="false">Sáng nay, Minh nhận được một bức thư từ chính mình ngày mai. | Sân trường ướt mưa, Minh mở phong bì xanh, máy quay tiến gần.
+Trong thư chỉ có một dòng, đừng để An lên chuyến xe cuối. | Minh giật mình nhìn sang trạm xe buýt.
+Minh chạy tới, nhưng An đã đứng chờ cậu với hai tấm vé. | An vẫy tay, xe dừng phía sau.
+Trên mỗi tấm vé đều ghi ngày hôm qua. | Cận cảnh hai tấm vé, Minh và An ngỡ ngàng nhìn nhau.</textarea>
+          <div class="row" style="align-items:center;margin-top:10px">
+            <button class="btn ghost" id="storyImport">Nhập JSON hoặc TXT</button>
+            <input hidden type="file" id="storyFile" accept=".json,.txt">
+            <button class="btn ghost" id="storyPreview">Xem phân cảnh</button>
+          </div>
+        </div>
+        <div>
+          <label for="storyCast">Ngoại hình cố định</label>
+          <textarea id="storyCast" rows="5">Minh (minh): tóc nâu, áo vàng, khăn xanh ngọc, quần xanh dương.
+An (an): tóc đen, áo hồng, quần xanh đậm.
+Bà (ba): tóc bạc, áo tím. Mẹ (me): áo xanh ngọc. Chú (chu): áo cam.</textarea>
+          <label for="storyImage">Ảnh mẫu nhân vật (tùy chọn, dùng cho mọi đoạn)</label>
+          <input type="file" id="storyImage" accept="image/png,image/jpeg,image/webp">
+          <label for="storyVoice">Giọng kể tiếng Việt</label>
+          <select id="storyVoice"><option>Nam trẻ, tự nhiên, giọng Bắc</option><option>Nữ trẻ, ấm áp, giọng Nam</option><option>Nam trẻ, dí dỏm, giọng Nam</option><option>Không lời</option></select>
+          <label><input type="checkbox" id="storyCaptions" checked> Phụ đề theo nhịp ước tính</label>
+        </div>
+      </div>
+      <div id="storySummary"></div>
+      <details><summary>Kiểm tra nội dung gửi Muse</summary><pre id="storyPlan"></pre></details>
+      <div class="row" style="align-items:center;margin-top:16px">
+        <button class="btn primary big" id="storyRun">Tạo video</button>
+        <button class="btn ghost" id="storyReset" hidden>Bỏ tiến độ đã lưu</button>
+        <button id="storyStop" class="btn ghost" disabled>Dừng sau đoạn này</button>
+      </div>
+      <p class="hint">Mỗi đoạn dùng hạn mức Muse. Giữ trang mở khi tạo. Nếu bị gián đoạn, dùng lại cùng kịch bản và ảnh để tiếp tục. Máy chủ ghép MP4 bằng FFmpeg.</p>
+      <div id="storyStatus" role="status" aria-live="polite"></div>
+      <div id="storyOutput"></div>
+    </div>
+  </section>
 
       <!-- accounts -->
       <section class="page" id="page-accounts" hidden>
@@ -570,7 +664,7 @@ dl.kv dd { margin: 0; overflow-wrap: anywhere; font-family: var(--mono); font-si
   const STORE = "muse2api.adminKey";
   const $ = (sel, root = document) => root.querySelector(sel);
   const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
-  const PAGES = {studio: "Studio", overview: "Overview", accounts: "Accounts", keys: "API Keys", requests: "Requests"};
+  const PAGES = {series:"Loạt video", story:"Dựng truyện", studio: "Studio", overview: "Overview", accounts: "Accounts", keys: "API Keys", requests: "Requests"};
   const state = {
     page: "overview", window: "24h", offset: 0, limit: 50,
     accounts: [], keys: [], builtin: [], capabilities: {}, timer: null, modalOpen: false,
@@ -651,7 +745,7 @@ dl.kv dd { margin: 0; overflow-wrap: anywhere; font-family: var(--mono); font-si
       body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined});
     if (res.status === 401) throw new AuthError("unauthorized");
     const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error((data.error && data.error.message) || `HTTP ${res.status}`);
+    if (!res.ok) throw new Error((data.error && data.error.message) || data.detail || `HTTP ${res.status}`);
     return data;
   }
   async function guarded(fn) {
@@ -1490,8 +1584,288 @@ dl.kv dd { margin: 0; overflow-wrap: anywhere; font-family: var(--mono); font-si
     finally { button.disabled = false; }
   };
 
+  let loadSeries;
+// Server owns the queue; navigation and refresh do not cancel work.
+(()=>{
+  const form=document.getElementById('seriesForm'), jobs=document.getElementById('seriesJobs'), status=document.getElementById('seriesStatus'),
+    results=document.getElementById('seriesResults'), actions=document.getElementById('seriesActions'), error=document.getElementById('seriesError');
+  let timer, current, signature;
+  function estimate(){
+    const n=Number(document.getElementById('seriesCount').value), shots=Number(document.getElementById('seriesScenes').value);
+    document.getElementById('seriesEstimate').textContent=n*shots+' cảnh · '+(document.getElementById('seriesRender').checked?n*shots/4:0)+' yêu cầu video dự kiến, chưa tính lần thử lại và chat.';
+  }
+  form.oninput=estimate;estimate();
+  const base='/admin/studio/campaigns';
+  function button(parent,label,fn){
+    const b=document.createElement('button');b.className="btn";b.type='button';b.textContent=label;
+    b.onclick=async()=>{
+      b.disabled=true;error.textContent='';
+      try{await fn()}catch(e){error.textContent=e.message}finally{b.disabled=false}
+    };
+    parent.append(b);
+  }
+  function show(job){
+    const busy=['queued','running'].includes(job.status);
+    current=job;
+    document.getElementById('seriesStart').disabled=busy;
+    const done=job.episodes.filter(e=>e.url).length;
+    status.textContent=job.stage+' · '+job.episodes.length+'/'+job.plan.count+' kịch bản · '+done+' video'+(job.error?' · '+job.error:'');
+    const next=[job.id,job.status,job.analyses.length,job.episodes.length,done].join('/');
+    if(signature===next)return;
+    signature=next;
+    actions.replaceChildren();results.replaceChildren();
+    if(busy)button(actions,'Tạm dừng',async()=>{
+      await api(base+'/'+job.id+'/pause',{method:'POST'});
+      error.textContent='Đang dừng. Tác vụ đã gửi đến Muse có thể vẫn hoàn tất.';
+    });
+    else if(job.status!=='done'||!job.plan.render){
+      const render=job.status==='done';
+      button(actions,render?'Tạo video cho '+job.episodes.length+' tập':'Tiếp tục',async()=>{
+        if(render && !confirm('Tạo '+(job.episodes.length*job.plan.scenes/4)+' đoạn video bằng hạn mức Muse?'))return;
+        if(job.plan.render && /timed out|timeout/i.test(job.error||'') &&
+           !confirm('Muse có thể vẫn đang tạo đoạn trước. Kiểm tra kết quả trên Muse trước khi gửi lại để tránh tốn quota. Tiếp tục tạo loạt video?'))return;
+        const next=await api(base+'/'+job.id+'/resume?render='+render,{method:'POST'});
+        show(next);schedule();
+      });
+    }
+    if(job.episodes.length)button(actions,'Tải kịch bản JSON',()=>{
+      const a=document.createElement('a');
+      a.href=URL.createObjectURL(new Blob([JSON.stringify(current,null,2)],{type:'application/json'}));
+      a.download='series-'+job.id.slice(0,8)+'.json';a.click();
+      setTimeout(()=>URL.revokeObjectURL(a.href),5000);
+    });
+    function detail(label,body){
+      const d=document.createElement('details'), title=document.createElement('summary'), p=document.createElement('p');
+      title.textContent=label;p.textContent=body;d.append(title,p);results.append(d);return d;
+    }
+    for(const a of job.analyses)detail('Phân tích · '+a.source+' · '+a.samples.length+' video',a.analysis+'\n\n'+a.samples.map(s=>s.url).join('\n'));
+    job.episodes.forEach((ep,i)=>{
+      const d=detail((i+1)+'. '+ep.title+(ep.url?' · Đã ghép':''),
+        ep.cast+'\n\n'+ep.scenes.map((s,n)=>(n+1)+'. '+s.text+'\n'+s.visual).join('\n\n'));
+      button(d,'Mở riêng tập này trong Dựng truyện',()=>{
+        const text=document.getElementById('storyText');
+        if(text.value!==text.defaultValue && !confirm('Thay kịch bản đang sửa bằng tập này?'))return;
+        text.value=ep.scenes.map(s=>s.text+' | '+s.visual).join('\n');
+        document.getElementById('storyCast').value=ep.cast;
+        document.getElementById('storyImage').value='';
+        text.dispatchEvent(new Event('input'));
+        location.hash='story';
+      });
+      if(ep.url){
+        const a=document.createElement('a');a.href=ep.url;a.download='tap-'+(i+1)+'.mp4';a.textContent='Tải MP4';d.append(a);
+      }
+    });
+  }
+  function schedule(){
+    clearTimeout(timer);
+    if(state.page==='series' && current && ['queued','running'].includes(current.status))timer=setTimeout(poll,5000);
+  }
+  async function poll(){
+    const id=jobs.value;if(!id)return;
+    try{
+      const job=await api(base+'/'+id);
+      if(jobs.value===id)show(job);
+    }catch(e){error.textContent=e.message}
+    schedule();
+  }
+  async function load(id){
+
+    try{
+      const list=await api(base);
+      jobs.replaceChildren(...list.map(x=>new Option(x.id.slice(0,6)+' · '+x.source,x.id)));
+      if(id && list.some(x=>x.id===id))jobs.value=id;
+      if(list.length)await poll();else status.textContent='Chưa có dự án.';
+    }catch(e){error.textContent=e.message}
+  }
+  jobs.onchange=poll;
+  document.getElementById('seriesReload').onclick=()=>load(jobs.value);
+  async function frameSample(file){
+    const video=document.createElement('video'), canvas=document.createElement('canvas');
+    video.muted=true;video.playsInline=true;
+    canvas.width=648;canvas.height=1152;
+    const ctx=canvas.getContext('2d');
+    ctx.fillStyle='black';ctx.fillRect(0,0,648,1152);
+    function waitFor(event){
+      return new Promise((resolve,reject)=>{
+        const fail=()=>{clearTimeout(timer);reject(Error('Không đọc được '+file.name+'. Thử MP4 H.264.'))};
+        const timer=setTimeout(fail,15000);
+        video.onerror=fail;
+        video['on'+event]=()=>{clearTimeout(timer);resolve()};
+      });
+    }
+    const src=URL.createObjectURL(file);
+    try{
+      const ready=waitFor('loadedmetadata');video.src=src;await ready;
+      if(!Number.isFinite(video.duration)||video.duration<=0||video.duration>180)throw Error('Video mẫu phải dài tối đa 180 giây.');
+      const scale=Math.min(216/video.videoWidth,384/video.videoHeight);
+      const w=video.videoWidth*scale,h=video.videoHeight*scale;
+      for(let i=0;i<9;i++){
+        const frame=waitFor('seeked');video.currentTime=video.duration*(i+0.5)/9;await frame;
+        ctx.drawImage(video,i%3*216+(216-w)/2,Math.floor(i/3)*384+(384-h)/2,w,h);
+      }
+      return {name:file.name,jpeg:canvas.toDataURL('image/jpeg',0.82)};
+    }finally{URL.revokeObjectURL(src);video.removeAttribute('src');video.load()}
+  }
+  form.onsubmit=async event=>{
+    event.preventDefault();error.textContent='';
+
+    document.getElementById('seriesStart').disabled=true;
+    const plan={urls:document.getElementById('seriesUrls').value.split(/\r?\n/).map(x=>x.trim()).filter(Boolean),
+      count:+document.getElementById('seriesCount').value,samples:+document.getElementById('seriesSample').value,style:document.getElementById('seriesStyle').value,
+      scenes:+document.getElementById('seriesScenes').value,brief:document.getElementById('seriesBrief').value,render:document.getElementById('seriesRender').checked};
+    try{
+      const files=Array.from(document.getElementById('seriesFiles').files);
+      if(!files.length&&!plan.urls.length)throw Error('Hãy nhập liên kết hoặc chọn video mẫu.');
+      if(files.length>6)throw Error('Chọn tối đa 6 video mẫu.');
+      if(plan.render && !confirm('Gửi tối đa '+(plan.count*plan.scenes/4)+' yêu cầu video và các yêu cầu phân tích?')){ document.getElementById('seriesStart').disabled=false;return; }
+      plan.frames=[];
+      for(const file of files){
+        error.textContent='Đang lấy khung hình từ '+file.name;
+        plan.frames.push(await frameSample(file));
+      }
+      error.textContent='';
+      const job=await api(base,{method:'POST',body:plan});
+      show(job);await load(job.id);
+    }catch(e){error.textContent=e.message;document.getElementById('seriesStart').disabled=false}
+  };
+  loadSeries = () => load(jobs.value);
+
+})();
+
+// Story editor: one prompt per group of four 4-second shots.
+function storyScript(text) {
+  if (!text.trim().startsWith('{')) return text;
+  const episode = JSON.parse(text);
+  if (!Array.isArray(episode.scenes)) throw Error('JSON cần có mảng scenes.');
+  return episode.scenes.map((s,i)=>{
+    if (!s.text?.trim()) throw Error('Thiếu lời kể ở cảnh ' + (i+1));
+    const actors = (s.chars || []).map(([id,x,y,height,action,emotion,flip]) =>
+      id+' at '+Math.round(x*100)+'% across, '+action.replaceAll('_',' ')+', '+emotion+(flip?', mirrored':''));
+    return s.text.replace(/\s+/g,' ')+' | '+[s.visual,s.bg,s.rain?'rain level '+s.rain:'',s.fx,...actors].filter(Boolean).join('; ');
+  }).join('\n');
+}
+
+function storyParts(text, cast, voice, reference) {
+  const lines = storyScript(text).split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
+  if (!lines.length || lines.length > 240) throw Error('Nhập từ 1 đến 240 cảnh.');
+  const parts = [];
+  for (let i=0; i<lines.length; i+=4) {
+    const shots = lines.slice(i,i+4).map((line,j)=>{
+      const [words,...direction] = line.split('|');
+      if (!words.trim() || words.length>500) throw Error('Kiểm tra lời kể ở cảnh '+(i+j+1));
+      return {words:words.trim(), visual:direction.join('|').trim()};
+    });
+    const prompt = [
+      'Vertical animated Vietnamese short story, full frame 9:16. Each shot lasts exactly 4 seconds.',
+      'Original Roblox-style R6 avatars in a detailed Vietnamese setting. Six rigid pieces: rounded cylindrical head, rectangular torso, two chunky rectangular arms and two separate block legs. Flat expressive printed faces, dot eyes, molded hair, rigid shoulder and hip pivots. No fingers, realistic humans, LEGO studs, logos, UI or text.',
+      'Keep proportions, skin, clothes and colors identical between shots. Only show characters needed for the action. Clear silhouettes, contact shadows, subtle camera movement. Start on action and cut on the described beats.',
+      'Character guide: '+cast,
+      reference?'@Image1 is the character design reference, not a mandatory first frame. Match its outfits and faces throughout.':'',
+      voice==='Không lời'?'No speech.':'One consistent Vietnamese narrator ('+voice+'). Speak only the quoted lines verbatim in Vietnamese, one per shot. Do not read stage directions.',
+      'Environmental sound only under narration. No music or embedded captions. Keep the lower middle area clear for subtitles.',
+      ...shots.map((s,n)=>n*4+'–'+(n+1)*4+'s: '+(s.visual||'Act out the story beat')+' — '+JSON.stringify(s.words))
+    ].filter(Boolean).join('\n');
+    parts.push({model:'muse-video',size:'9:16',duration:shots.length*4,prompt,lines:shots.map(s=>s.words)});
+  }
+  return parts;
+}
+
+(()=>{
+  const text=document.getElementById('storyText'), cast=document.getElementById('storyCast'), voice=document.getElementById('storyVoice'), image=document.getElementById('storyImage'),
+    run=document.getElementById('storyRun'), stop=document.getElementById('storyStop'), status=document.getElementById('storyStatus'), output=document.getElementById('storyOutput');
+  const storage='muse.story.progress.v1';
+  let stopping=false;
+  const reset=document.getElementById('storyReset');
+  function showSaved(){
+    try{reset.hidden=!localStorage.getItem(storage)}catch{reset.hidden=true}
+  }
+  reset.onclick=()=>{
+    if(!confirm('Bỏ liên kết đến các đoạn đã tạo? Tệp vẫn còn trong thư viện. Nếu tạo lại, Muse sẽ dùng thêm hạn mức.'))return;
+    localStorage.removeItem(storage);showSaved();status.textContent='Đã bỏ tiến độ cũ.';
+  };
+  showSaved();
+
+  function preview(){
+    const parts=storyParts(text.value,cast.value,voice.value,!!image.files.length);
+    const lines=parts.flatMap(p=>p.lines);
+    const long=lines.filter(x=>x.split(/\s+/).length>16).length;
+    document.getElementById('storySummary').textContent=lines.length+' cảnh · '+lines.length*4+' giây · '+parts.length+' yêu cầu video'+(long?' · '+long+' câu dài hơn 16 từ':'');
+    document.getElementById('storyPlan').textContent=parts.map((p,i)=>'Đoạn '+(i+1)+' · '+p.duration+'s\n'+p.prompt).join('\n\n');
+    return parts;
+  }
+  function refresh(){
+    try {preview()} catch(e){document.getElementById('storySummary').textContent=e.message;document.getElementById('storyPlan').textContent=''}
+  }
+  for(const el of [text,cast,voice,image]) el.oninput=refresh;
+  document.getElementById('storyPreview').onclick=()=>{refresh();document.getElementById('storyPlan').parentElement.open=true};
+  document.getElementById('storyImport').onclick=()=>document.getElementById('storyFile').click();
+  document.getElementById('storyFile').onchange=async e=>{
+    const file=e.target.files[0]; if(!file)return;
+    try {
+      if(file.size>1000000)throw Error('Tệp kịch bản tối đa 1 MB.');
+      const script=storyScript(await file.text());
+      storyParts(script,cast.value,voice.value,false);
+      text.value=script;refresh();status.textContent='Đã nhập '+file.name;
+    } catch(err){status.textContent=err.message}
+    e.target.value='';
+  };
+  stop.onclick=()=>{stopping=true;stop.disabled=true};
+  run.onclick=async()=>{
+    stopping=false; output.replaceChildren();
+    const fields=[text,cast,voice,image,reset,document.getElementById('storyImport'),document.getElementById('storyCaptions'),run];
+    fields.forEach(el=>el.disabled=true);
+    stop.disabled=false;
+    try{
+      const parts=preview();
+
+      const file=image.files[0];
+      if(file && (!/^image\/(png|webp|jpeg)$/.test(file.type)||file.size>7*1024*1024)) throw Error('Dùng ảnh PNG, JPG hoặc WebP tối đa 7 MB.');
+      const ref=file?await new Promise((resolve,reject)=>{
+        const r=new FileReader(); r.onload=()=>resolve(r.result);r.onerror=()=>reject(r.error);r.readAsDataURL(file);
+      }):'';
+      const bytes=new TextEncoder().encode(JSON.stringify(parts)+ref);
+      const key=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes))).join('-');
+      const saved=JSON.parse(localStorage.getItem(storage)||'{}');
+      if(saved.key && saved.key!==key && !confirm('Có truyện khác đang làm dở. Bắt đầu truyện mới sẽ thay thế tiến độ đã lưu. Tiếp tục?'))return;
+      const ids=saved.key===key?saved.ids:[];
+      function save(){localStorage.setItem(storage,JSON.stringify({key,ids}))}
+      const post=(url,data)=>api(url,{method:'POST',body:data});
+      const pool=await api('/admin/accounts');
+      if(ids.length<parts.length && !pool.data?.some(a=>a.enabled && a.status!=="invalid"))
+        throw Error('Chưa có tài khoản Muse khả dụng. Hãy thêm tài khoản trước.');
+      for(const [i,part] of parts.entries()){
+        const {lines,...request}=part;
+        status.textContent='Đoạn '+(i+1)+'/'+parts.length+' · Đang kiểm tra…';
+        if(!ids[i]){
+          if(ref)request.image=ref;
+          ids[i]=(await post('/admin/studio/videos',request)).id; save();
+        }
+        for(;;){
+          const task=await api('/admin/studio/videos/'+encodeURIComponent(ids[i]));
+          if(['completed','succeeded'].includes(task.status))break;
+          if(['failed','cancelled'].includes(task.status)){
+            ids.length=i;save();throw Error('Đoạn '+(i+1)+' thất bại. '+(task.error?.message||'Hãy thử lại.'));
+          }
+          status.textContent='Đoạn '+(i+1)+'/'+parts.length+' · '+(task.status==='queued'?'Đang chờ':'Đang tạo')+' · '+(task.progress||0)+'%';
+          await new Promise(resolve=>setTimeout(resolve,4000));
+        }
+        if(stopping && i+1<parts.length){status.textContent='Đã dừng sau đoạn '+(i+1);return}
+      }
+      stop.disabled=true;
+      status.textContent='Đang ghép các đoạn trên máy…';
+      const result=await post('/admin/studio/assemble',{parts:parts.map((p,i)=>({task_id:ids[i],lines:p.lines})),captions:document.getElementById('storyCaptions').checked});
+      output.innerHTML='<video controls playsinline></video><a download>Tải MP4</a>';
+      output.querySelector('video').src=output.querySelector('a').href=result.url;
+      status.textContent='Đã ghép xong video dọc 720 × 1280.';
+      localStorage.removeItem(storage);
+    }catch(e){status.textContent=e.message}
+    finally{fields.forEach(el=>el.disabled=false);stop.disabled=true;showSaved()}
+  };
+  refresh();
+})();
+
   // ---- routing: #page or #requests?key=..&account=.. ----
-  const loaders = {studio: loadStudio, overview: loadOverview, accounts: loadAccountsPage, keys: loadKeys, requests: loadRequests};
+  const loaders = {series:loadSeries, story:loadAccounts, studio: loadStudio, overview: loadOverview, accounts: loadAccountsPage, keys: loadKeys, requests: loadRequests};
   function parseHash() {
     const [page, query] = location.hash.replace(/^#/, "").split("?");
     return {page: loaders[page] ? page : "", params: new URLSearchParams(query || "")};
