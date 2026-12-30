@@ -582,9 +582,15 @@ Bà (ba): tóc bạc, áo tím. Mẹ (me): áo xanh ngọc. Chú (chu): áo cam.
           <div class="tools">
             <button class="btn" id="acc-refresh" type="button"><svg class="i"><use href="#i-refresh"/></svg>Refresh</button>
             <button class="btn" id="acc-ext-dl" type="button" title="Download the Chrome extension to import muse.ai cookies"><svg class="i" viewBox="0 0 24 24"><path d="M12 15l-4-4h3V4h2v7h3l-4 4z"/><path d="M5 18h14v2H5z"/></svg>Download extension</button>
+            <button class="btn" id="acc-alias" type="button" aria-controls="alias-panel">Tạo email ngẫu nhiên</button>
             <button class="btn primary" id="acc-login" type="button">Sign in with Muse</button>
             <button class="btn" id="acc-bulk-toggle" type="button" title="Import many cookies at once">Bulk import</button>
           </div>
+        </div>
+        <div id="alias-panel" class="panel pad" hidden>
+          <label class="f">Địa chỉ gợi ý<input id="alias-email" readonly></label>
+          <button type="button" class="btn" id="copy-alias">Sao chép email</button>
+          <span class="hint" id="alias-status" role="status"></span>
         </div>
         <p id="login-progress" role="status" hidden>Finish signing in within 5 minutes. Close the temporary browser window to cancel.</p>
         <div class="summary" id="acc-summary"></div>
@@ -1096,6 +1102,31 @@ Bà (ba): tóc bạc, áo tím. Mẹ (me): áo xanh ngọc. Chú (chu): áo cam.
     $("#bulk-import").hidden = !show;
     if (show) { $("#bulk-cookies").value = ""; $("#bulk-result").hidden = true; $("#bulk-cookies").focus(); }
   }
+  $("#acc-alias").addEventListener("click", () => guarded(async () => {
+    const button = $("#acc-alias");
+    button.disabled = true;
+    try {
+      const {email} = await api("/admin/email-alias", {method: "POST"});
+      $("#alias-panel").hidden = false;
+      $("#alias-email").value = email;
+      $("#alias-status").textContent = "Chỉ tạo địa chỉ gợi ý. Chưa gửi yêu cầu đăng nhập.";
+      $("#alias-email").focus();
+      $("#alias-email").select();
+    } finally {
+      button.disabled = false;
+    }
+  }));
+  $("#copy-alias").addEventListener("click", async () => {
+    const input = $("#alias-email");
+    input.select();
+    try {
+      await navigator.clipboard.writeText(input.value);
+      $("#alias-status").textContent = "Đã sao chép email.";
+    } catch {
+      $("#alias-status").textContent = "Nhấn Ctrl+C để sao chép.";
+    }
+  });
+
   $("#acc-login").addEventListener("click", () => guarded(async () => {
     const button = $("#acc-login");
     const label = await modal({

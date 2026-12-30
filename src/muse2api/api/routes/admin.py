@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import io
+import secrets
 import time
 import zipfile
 from pathlib import Path
@@ -129,6 +130,18 @@ async def create_account(body: AccountCreate, svc: Annotated[Services, Depends(g
     acc = _build_account(body)
     await svc.pool.upsert(acc)
     return {"account": acc.public(), "missing_cookies": missing_session_cookies(acc.cookies)}
+
+
+@router.post("/email-alias")
+async def email_alias(svc: Annotated[Services, Depends(get_services)]) -> dict[str, str]:
+    """Suggest a local address only. No mailbox is created or contacted."""
+    domain = svc.settings.alias_domain.strip().lower()
+    if not domain or "@" in domain or "." not in domain or any(c.isspace() for c in domain):
+        raise InvalidRequest("Set MUSE2API_ALIAS_DOMAIN to your own email domain.")
+    letters = "abcdefghjkmnpqrstuvwxyz"
+    alphabet = letters + "23456789"
+    name = secrets.choice(letters) + "".join(secrets.choice(alphabet) for _ in range(14))
+    return {"email": f"{name}@{domain}"}
 
 
 class BrowserLoginRequest(BaseModel):

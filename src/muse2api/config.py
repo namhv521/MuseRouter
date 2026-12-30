@@ -61,6 +61,7 @@ class Settings(BaseSettings):
     site_url: str = "https://muse.ai"
 
     # browser driver
+    alias_domain: str = ""
     chromium_path: str = ""
     cdp_port: int = 19210
     browser_on_demand: bool = False
