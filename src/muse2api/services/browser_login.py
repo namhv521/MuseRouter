@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import shutil
 from collections.abc import Awaitable, Callable
 
 import httpx
-from playwright.async_api import Error, async_playwright
+from playwright.async_api import Error, Page, async_playwright
+from playwright.async_api import TimeoutError as BrowserTimeout
 
 from ..accounts.model import Account
 from ..config import Settings
@@ -16,8 +18,23 @@ from ..errors import InvalidRequest, UpstreamAuthError
 from ..upstream import muse
 
 
+async def start_email_step(page: Page, address: str) -> None:
+    """One interactive sign-in request. Leave verification entirely to the user."""
+    field = page.get_by_role("textbox", name=re.compile("email|e-mail", re.I))
+    try:
+        await field.wait_for(state="visible", timeout=30000)
+        if page.url.split("?")[0].rstrip("/") != muse.SITE:
+            raise InvalidRequest("Unexpected sign-in page. Check the browser.")
+        await field.fill(address, timeout=5000)
+        button = page.get_by_role("button", name=re.compile(r"^(Continue|Tiếp tục)$", re.I))
+        await button.click(timeout=10000)
+    except BrowserTimeout:
+        raise InvalidRequest("Check the sign-in form in Chrome. No automatic retry.") from None
+
+
 async def browser_login(settings: Settings, label: str,
-                        disconnected: Callable[[], Awaitable[bool]]) -> Account:
+                        disconnected: Callable[[], Awaitable[bool]], *,
+                        progress: dict[str, str] | None = None) -> Account:
     try:
         executable = find_chromium(settings.chromium_path)
         async with async_playwright() as pw:
@@ -28,6 +45,18 @@ async def browser_login(settings: Settings, label: str,
             )
             try:
                 await context.pages[0].goto(muse.SITE, wait_until="commit")
+                if progress and not await disconnected():
+                    page = context.pages[0]
+                    await start_email_step(page, progress["email"])
+                    progress["stage"] = "submitted"
+                    try:
+                        await page.locator(
+                            'input[autocomplete="one-time-code"], input[inputmode="numeric"], '
+                            'input[name*="code" i], input[aria-label*="code" i], input[aria-label*="mã" i]'
+                        ).first.wait_for(state="visible", timeout=15000)
+                        progress["stage"] = "waiting"
+                    except BrowserTimeout:
+                        progress["stage"] = "check"
                 while context.pages and not await disconnected():
                     entries = await context.cookies([muse.SITE])
                     jar = {c["name"]: c["value"] for c in entries}

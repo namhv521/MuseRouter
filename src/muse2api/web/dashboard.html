@@ -582,17 +582,13 @@ Bà (ba): tóc bạc, áo tím. Mẹ (me): áo xanh ngọc. Chú (chu): áo cam.
           <div class="tools">
             <button class="btn" id="acc-refresh" type="button"><svg class="i"><use href="#i-refresh"/></svg>Refresh</button>
             <button class="btn" id="acc-ext-dl" type="button" title="Download the Chrome extension to import muse.ai cookies"><svg class="i" viewBox="0 0 24 24"><path d="M12 15l-4-4h3V4h2v7h3l-4 4z"/><path d="M5 18h14v2H5z"/></svg>Download extension</button>
-            <button class="btn" id="acc-alias" type="button" aria-controls="alias-panel">Tạo email ngẫu nhiên</button>
-            <button class="btn primary" id="acc-login" type="button">Sign in with Muse</button>
+            <button class="btn primary" id="acc-login" type="button" aria-describedby="login-hint">Đăng nhập Muse</button>
             <button class="btn" id="acc-bulk-toggle" type="button" title="Import many cookies at once">Bulk import</button>
           </div>
         </div>
-        <div id="alias-panel" class="panel pad" hidden>
-          <label class="f">Địa chỉ gợi ý<input id="alias-email" readonly></label>
-          <button type="button" class="btn" id="copy-alias">Sao chép email</button>
-          <span class="hint" id="alias-status" role="status"></span>
-        </div>
-        <p id="login-progress" role="status" hidden>Finish signing in within 5 minutes. Close the temporary browser window to cancel.</p>
+        <label><input type="checkbox" id="login-manual"> Dùng tài khoản có sẵn</label>
+        <p id="login-hint" class="hint">Chrome sẽ mở với email ngẫu nhiên và gửi một yêu cầu nhận mã. Bạn tự nhập mã trong Chrome.</p>
+        <p id="login-progress" role="status" hidden></p>
         <div class="summary" id="acc-summary"></div>
         <div class="cards" id="accounts"></div>
         <div class="bulk-import panel pad" id="bulk-import" hidden>
@@ -1102,34 +1098,16 @@ Bà (ba): tóc bạc, áo tím. Mẹ (me): áo xanh ngọc. Chú (chu): áo cam.
     $("#bulk-import").hidden = !show;
     if (show) { $("#bulk-cookies").value = ""; $("#bulk-result").hidden = true; $("#bulk-cookies").focus(); }
   }
-  $("#acc-alias").addEventListener("click", () => guarded(async () => {
-    const button = $("#acc-alias");
-    button.disabled = true;
-    try {
-      const {email} = await api("/admin/email-alias", {method: "POST"});
-      $("#alias-panel").hidden = false;
-      $("#alias-email").value = email;
-      $("#alias-status").textContent = "Chỉ tạo địa chỉ gợi ý. Chưa gửi yêu cầu đăng nhập.";
-      $("#alias-email").focus();
-      $("#alias-email").select();
-    } finally {
-      button.disabled = false;
-    }
-  }));
-  $("#copy-alias").addEventListener("click", async () => {
-    const input = $("#alias-email");
-    input.select();
-    try {
-      await navigator.clipboard.writeText(input.value);
-      $("#alias-status").textContent = "Đã sao chép email.";
-    } catch {
-      $("#alias-status").textContent = "Nhấn Ctrl+C để sao chép.";
-    }
-  });
-
+  const manualLogin = $("#login-manual");
+  manualLogin.onchange = () => {
+    $("#login-hint").textContent = manualLogin.checked
+      ? "Bạn tự nhập thông tin đăng nhập trong cửa sổ Chrome tạm."
+      : "Chrome sẽ mở với email ngẫu nhiên và gửi một yêu cầu nhận mã. Bạn tự nhập mã trong Chrome.";
+  };
   $("#acc-login").addEventListener("click", () => guarded(async () => {
-    const button = $("#acc-login");
-    const label = await modal({
+    const button = $("#acc-login"), status = $("#login-progress");
+    const useAlias = !manualLogin.checked;
+    const label = useAlias ? "" : await modal({
       title: "Sign in with Muse",
       body: '<p>A temporary browser window will open on this computer. Once you sign in, the gateway saves your Muse session locally and closes the window. Your usual browser profile stays separate.</p>' +
         '<label class="f">Account label<input id="login-label" maxlength="80" autocomplete="off" placeholder="e.g. Studio 1"></label>',
@@ -1139,16 +1117,34 @@ Bà (ba): tóc bạc, áo tím. Mẹ (me): áo xanh ngọc. Chú (chu): áo cam.
           collect: () => $("#login-label").value.trim(), check: v => !v && "Enter an account label."}
       ]
     });
-    if (!label) return;
-    button.disabled = true;
-    $("#login-progress").hidden = false;
+    if (!useAlias && !label) return;
+    button.disabled = manualLogin.disabled = true;
+    status.hidden = false;
+    status.textContent = "Đang mở Chrome… Cửa sổ sẽ đóng sau 5 phút.";
+    const messages = {
+      opening: "Đang mở biểu mẫu Muse…",
+      submitted: "Đã nhấn Continue. Đang kiểm tra màn hình nhập mã…",
+      waiting: "Đang chờ OTP. Nhập mã trong Chrome.",
+      check: "Chưa thấy ô nhập mã. Kiểm tra thông báo trong Chrome."
+    };
+    let active = true, timer;
+    async function update() {
+      try {
+        const {email, stage} = await api("/admin/login-browser");
+        if (active && email) status.textContent = email + " · " + messages[stage];
+      } catch { /* The sign-in request reports any final error. */ }
+      if (active) timer = setTimeout(update, 1500);
+    }
     try {
-      await api("/admin/login-browser", {method: "POST", body: {label}});
+      if (useAlias) timer = setTimeout(update, 500);
+      await api("/admin/login-browser", {method: "POST", body: {label, use_alias: useAlias}});
       await loadAccountsPage();
       toast("Muse account added.");
     } finally {
-      button.disabled = false;
-      $("#login-progress").hidden = true;
+      active = false;
+      clearTimeout(timer);
+      button.disabled = manualLogin.disabled = false;
+      status.hidden = true;
     }
   }));
 

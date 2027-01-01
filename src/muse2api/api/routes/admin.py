@@ -145,7 +145,15 @@ async def email_alias(svc: Annotated[Services, Depends(get_services)]) -> dict[s
 
 
 class BrowserLoginRequest(BaseModel):
-    label: str = Field(max_length=80)
+    label: str = Field(default="", max_length=80)
+    use_alias: bool = False
+
+
+@router.get("/login-browser")
+async def login_progress(request: Request) -> dict[str, str]:
+    if not request.client or request.client.host not in {"127.0.0.1", "::1"}:
+        raise InvalidRequest("Open the dashboard on the gateway machine.")
+    return getattr(request.app.state, "login_progress", {})
 
 
 @router.post("/login-browser")
@@ -154,22 +162,29 @@ async def login_browser(body: BrowserLoginRequest, request: Request,
     """Only an administrator on the gateway machine can open a local window."""
     if not request.client or request.client.host not in {"127.0.0.1", "::1"}:
         raise InvalidRequest("Open the dashboard on the gateway machine.")
-    label = body.label.strip()
+    progress: dict[str, str] = {}
+    if body.use_alias:
+        progress = await email_alias(svc)
+        progress["stage"] = "opening"
+    label = progress.get("email", body.label.strip())
     if not label:
         raise InvalidRequest("Enter an account label.")
     if getattr(request.app.state, "login_busy", False):
         raise InvalidRequest("Another sign-in window is already open.")
     request.app.state.login_busy = True
+    request.app.state.login_progress = progress
     try:
         try:
             account = await asyncio.wait_for(
-                browser_login(svc.settings, label, request.is_disconnected), timeout=300,
+                browser_login(svc.settings, label, request.is_disconnected, progress=progress),
+                timeout=300,
             )
         except asyncio.TimeoutError as exc:
             raise InvalidRequest("Sign-in timed out. Please try again.") from exc
         await svc.pool.upsert(account)
         return {"id": account.id, "label": account.label}
     finally:
+        request.app.state.login_progress = {}
         request.app.state.login_busy = False
 
 
