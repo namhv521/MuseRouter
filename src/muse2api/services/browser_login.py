@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import re
 import shutil
+import time
 from collections.abc import Awaitable, Callable
 
 import httpx
@@ -14,7 +15,7 @@ from playwright.async_api import TimeoutError as BrowserTimeout
 from ..accounts.model import Account
 from ..config import Settings
 from ..drivers.browser.chromium import find_chromium
-from ..errors import InvalidRequest, UpstreamAuthError
+from ..errors import InvalidRequest, UpstreamAuthError, UpstreamError
 from ..upstream import muse
 
 
@@ -29,7 +30,26 @@ async def start_email_step(page: Page, address: str) -> None:
         button = page.get_by_role("button", name=re.compile(r"^(Continue|Tiếp tục)$", re.I))
         await button.click(timeout=10000)
     except BrowserTimeout:
-        raise InvalidRequest("Check the sign-in form in Chrome. No automatic retry.") from None
+        # Keep the window open for manual completion without submitting again.
+        return
+
+
+async def manual_stage(page: Page) -> str:
+    """Observe labels only. Leave all verification inputs to the account owner."""
+    if not page.url.startswith(muse.SITE + "/"):
+        return "check"
+    for stage, pattern in (
+        ("birthday", "birthday|ngày sinh"),
+        ("human", "confirm you.re human|xác nhận bạn là con người"),
+        ("selfie", "verification selfie|ảnh tự chụp"),
+        ("card", "confirm it.s you with a card|xác minh bằng thẻ"),
+        ("waiting", "enter your code|nhập mã"),
+    ):
+        if await page.get_by_role("heading", name=re.compile(pattern, re.I)).first.is_visible():
+            return stage
+    if await page.locator('input[autocomplete="one-time-code"]:visible').count():
+        return "waiting"
+    return "check"
 
 
 async def browser_login(settings: Settings, label: str,
@@ -44,39 +64,45 @@ async def browser_login(settings: Settings, label: str,
                 proxy={"server": settings.browser_proxy} if settings.browser_proxy else None,
             )
             try:
-                await context.pages[0].goto(muse.SITE, wait_until="commit")
-                if progress and not await disconnected():
-                    page = context.pages[0]
+                page = context.pages[0]
+                await page.goto(muse.SITE, wait_until="domcontentloaded")
+                if progress is None:
+                    progress = {}
+                if progress.get("email") and not await disconnected():
                     await start_email_step(page, progress["email"])
-                    progress["stage"] = "submitted"
-                    try:
-                        await page.locator(
-                            'input[autocomplete="one-time-code"], input[inputmode="numeric"], '
-                            'input[name*="code" i], input[aria-label*="code" i], input[aria-label*="mã" i]'
-                        ).first.wait_for(state="visible", timeout=15000)
-                        progress["stage"] = "waiting"
-                    except BrowserTimeout:
-                        progress["stage"] = "check"
+                next_check = 0.0
                 while context.pages and not await disconnected():
+                    stage = await manual_stage(context.pages[0])
+                    if stage != "check":
+                        progress["stage"] = stage
+                        await asyncio.sleep(2)
+                        continue
                     entries = await context.cookies([muse.SITE])
                     jar = {c["name"]: c["value"] for c in entries}
-                    if not muse.missing_session_cookies(jar):
+                    if muse.missing_session_cookies(jar):
+                        progress["stage"] = "check"
+                    elif time.monotonic() >= next_check:
+                        progress["stage"] = "checking"
                         try:
                             info = await muse.renew_session(jar, wake_vm=False)
                         except UpstreamAuthError:
-                            raise InvalidRequest("Muse rejected this session. Sign in again.") from None
-                        if not context.pages or await disconnected():
-                            raise InvalidRequest("Sign-in cancelled.")
-                        if info.ok:
-                            expires = {c["name"]: int(c["expires"]) for c in entries
-                                       if c["expires"] > 0}
-                            return Account(label=label, cookies=info.cookies,
-                                           cookie_expires={**expires, **info.cookie_expires})
+                            progress["stage"] = "reauth"
+                        except (httpx.HTTPError, UpstreamError):
+                            progress["stage"] = "retry"
+                        else:
+                            if not context.pages or await disconnected():
+                                raise InvalidRequest("Sign-in cancelled.")
+                            if info.ok:
+                                expires = {c["name"]: int(c["expires"]) for c in entries
+                                           if c["expires"] > 0}
+                                return Account(label=label, cookies=info.cookies,
+                                               meta={**info.meta, "renewed_at": time.time()},
+                                               cookie_expires={**expires, **info.cookie_expires})
+                            progress["stage"] = "pending"
+                        next_check = time.monotonic() + 15
                     await asyncio.sleep(2)
                 raise InvalidRequest("Sign-in cancelled.")
             finally:
                 await context.close()
     except (FileNotFoundError, Error) as exc:
         raise InvalidRequest("Browser closed or unavailable. Check the local Chrome installation.") from exc
-    except httpx.HTTPError as exc:
-        raise InvalidRequest("Could not verify the Muse session. Check your connection.") from exc

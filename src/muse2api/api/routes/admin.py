@@ -6,7 +6,6 @@ extension for one-click cookie import (served by ``GET /admin/extension.zip``).
 
 from __future__ import annotations
 
-import asyncio
 import io
 import secrets
 import time
@@ -162,10 +161,8 @@ async def login_browser(body: BrowserLoginRequest, request: Request,
     """Only an administrator on the gateway machine can open a local window."""
     if not request.client or request.client.host not in {"127.0.0.1", "::1"}:
         raise InvalidRequest("Open the dashboard on the gateway machine.")
-    progress: dict[str, str] = {}
-    if body.use_alias:
-        progress = await email_alias(svc)
-        progress["stage"] = "opening"
+    progress = await email_alias(svc) if body.use_alias else {}
+    progress["stage"] = "opening"
     label = progress.get("email", body.label.strip())
     if not label:
         raise InvalidRequest("Enter an account label.")
@@ -174,15 +171,11 @@ async def login_browser(body: BrowserLoginRequest, request: Request,
     request.app.state.login_busy = True
     request.app.state.login_progress = progress
     try:
-        try:
-            account = await asyncio.wait_for(
-                browser_login(svc.settings, label, request.is_disconnected, progress=progress),
-                timeout=300,
-            )
-        except asyncio.TimeoutError as exc:
-            raise InvalidRequest("Sign-in timed out. Please try again.") from exc
+        account = await browser_login(
+            svc.settings, label, request.is_disconnected, progress=progress,
+        )
         await svc.pool.upsert(account)
-        return {"id": account.id, "label": account.label}
+        return {"id": account.id, "label": account.label, "session_api": "verified"}
     finally:
         request.app.state.login_progress = {}
         request.app.state.login_busy = False

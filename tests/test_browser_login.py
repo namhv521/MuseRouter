@@ -14,7 +14,13 @@ from muse2api.services import browser_login as login
 @pytest.fixture
 def window(monkeypatch):
     context = AsyncMock()
-    context.pages = [AsyncMock()]
+    page = AsyncMock()
+    page.url = login.muse.SITE + "/"
+    page.get_by_role = MagicMock()
+    page.get_by_role.return_value.first.is_visible = AsyncMock(return_value=False)
+    page.locator = MagicMock(return_value=AsyncMock())
+    page.locator.return_value.count.return_value = 0
+    context.pages = [page]
     context.cookies.return_value = [
         {"name": name, "value": "test-secret", "expires": 1234}
         for name in login.muse.SESSION_COOKIES
@@ -42,6 +48,7 @@ async def test_login_pool(settings, admin, auth, window, monkeypatch):
         result = await client.post(path, headers=admin, json=payload)
         assert result.status_code == 200
         assert result.json()["label"] == "Studio"
+        assert result.json()["session_api"] == "verified"
         assert "secret" not in result.text
         assert app.state.services.pool.get(result.json()["id"]).cookies == info.cookies
     assert launcher.call_args.args == ("",)
@@ -58,32 +65,69 @@ async def test_disconnect_cleans_up(settings, window):
     context.close.assert_awaited_once()
 
 
-async def test_login_timeout_releases_lock(settings, admin, monkeypatch):
-    app = create_app(settings)
-    monkeypatch.setattr(routes, "browser_login", AsyncMock(side_effect=asyncio.TimeoutError))
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
-                                 base_url="http://localhost") as client:
-        result = await client.post("/admin/login-browser", headers=admin, json={"label": "B"})
-        assert result.status_code == 400
-        assert not app.state.login_busy
-        assert not app.state.services.pool.all()
-
-
-async def test_one_click_stops_at_verification(settings, window):
+async def test_long_manual_verification(settings, window, monkeypatch):
     context, _ = window
     page = context.pages[0]
-    page.url = login.muse.SITE + "/"
-    field, submit, code = AsyncMock(), AsyncMock(), AsyncMock()
+    stage = page.get_by_role.return_value.first.is_visible
+    stage.side_effect = [True] * 155 + [False] * 5
+    verify = AsyncMock(return_value=SessionInfo(ok=True, cookies={"session": "test"}))
+    monkeypatch.setattr(login.muse, "renew_session", verify)
+    sleep = AsyncMock()
+    monkeypatch.setattr(login.asyncio, "sleep", sleep)
+    progress = {"stage": "opening"}
+    account = await login.browser_login(settings, "test", AsyncMock(return_value=False),
+                                        progress=progress)
+    assert sleep.await_count == 155
+    verify.assert_awaited_once()
+    assert "renewed_at" in account.meta
+    context.close.assert_awaited_once()
+
+
+async def test_verification_not_saved_before_completion(settings, window, monkeypatch):
+    context, _ = window
+    page = context.pages[0]
+    page.get_by_role.return_value.first.is_visible.return_value = True
+    monkeypatch.setattr(login.asyncio, "sleep", AsyncMock())
+    progress = {"stage": "opening"}
+    with pytest.raises(InvalidRequest, match="cancelled"):
+        await login.browser_login(settings, "test", AsyncMock(side_effect=[False, True]),
+                                  progress=progress)
+    assert progress["stage"] == "birthday"
+    context.cookies.assert_not_called()
+    context.close.assert_awaited_once()
+
+
+async def test_transient_api_failure_keeps_window_open(settings, window, monkeypatch):
+    context, _ = window
+    verify = AsyncMock(side_effect=[httpx.ReadTimeout("test"), SessionInfo(ok=True)])
+    monkeypatch.setattr(login.muse, "renew_session", verify)
+    progress = {}
+    async def advance(_):
+        assert progress["stage"] == "retry"
+        context.close.assert_not_called()
+
+    monkeypatch.setattr(login.asyncio, "sleep", advance)
+    monkeypatch.setattr(login, "time", MagicMock(monotonic=MagicMock(side_effect=[0, 0, 16])))
+    await login.browser_login(settings, "test", AsyncMock(return_value=False), progress=progress)
+    assert verify.await_count == 2
+    context.close.assert_awaited_once()
+
+
+async def test_one_click_stops_at_verification(settings, window, monkeypatch):
+    context, _ = window
+    page = context.pages[0]
+    field, submit = AsyncMock(), AsyncMock()
     page.get_by_role = MagicMock(side_effect=[field, submit])
-    page.locator = MagicMock(return_value=MagicMock(first=code))
+    stage = AsyncMock(return_value="waiting")
+    monkeypatch.setattr(login, "manual_stage", stage)
+    monkeypatch.setattr(login.asyncio, "sleep", AsyncMock())
     progress = {"email": "abcdef23456789z@example.org", "stage": "opening"}
-    disconnect = AsyncMock(side_effect=[False, True])
+    disconnect = AsyncMock(side_effect=[False, False, True])
     with pytest.raises(InvalidRequest, match="cancelled"):
         await login.browser_login(settings, "test", disconnect, progress=progress)
     field.fill.assert_awaited_once_with(progress["email"], timeout=5000)
     submit.click.assert_awaited_once()
-    code.wait_for.assert_awaited_once()
-    code.fill.assert_not_called()
+    stage.assert_awaited_once_with(page)
     assert progress["stage"] == "waiting"
     context.cookies.assert_not_called()
     context.close.assert_awaited_once()
